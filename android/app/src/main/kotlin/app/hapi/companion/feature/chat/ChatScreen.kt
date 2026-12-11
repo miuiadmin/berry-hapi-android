@@ -165,6 +165,8 @@ import app.hapi.companion.feature.sessions.RenameSessionDialog
 import app.hapi.companion.feature.sessions.SessionExportDialog
 import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.protocol.wire.getPrimaryGithubPrRef
+import app.hapi.protocol.wire.AttachedJobPrimaryState
+import app.hapi.protocol.wire.jobClaim
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.LocalHapiTypeStyles
@@ -1986,18 +1988,22 @@ internal fun SessionActionsDialogs(
     }
     actions.deleteTitle?.let { title ->
         // Web SessionHeader reads the list row, not the conversation detail, for attached jobs.
-        val runningJob by viewModel.runningAttachedJob.collectAsState()
+        val listRow by viewModel.listRow.collectAsState()
+        val runningJob = listRow?.attachedJob
         val hasRunningAttachedJob = runningJob?.isRunning == true
         // A minute tick keeps the answer honest: a meter that stops reporting while the prompt is
         // open stops being the job the hub refuses over (and one that starts again becomes it).
         // The hub's clock, not the phone's: the row above already says "not reporting" with it.
-        val jobNowMs by produceState(viewModel.hubNowMillis()) {
+        val jobClaimMs by produceState(viewModel.hubClaimNowMillis()) {
             while (true) {
                 delay(60_000)
-                value = viewModel.hubNowMillis()
+                value = viewModel.hubClaimNowMillis()
             }
         }
-        val hasLiveAttachedJob = runningJob?.isLiveForSection(jobNowMs) == true
+        // "Still reporting?" is the list row's own verdict (`SessionSummary.jobState`): the hub's
+        // answer when it sent one (`?jobStates=true`), the shared protocol predicate otherwise —
+        // never this screen's arithmetic over a heartbeat.
+        val hasLiveAttachedJob = listRow?.jobClaim(jobClaimMs) == AttachedJobPrimaryState.LIVE
         // Web `isArchiving` over `sessionArchiveMutationKey(sessionId)`: the
         // prompt of a session whose archive is still on its way cannot confirm
         // the delete until that archive has an answer.

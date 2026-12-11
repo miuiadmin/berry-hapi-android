@@ -1573,6 +1573,14 @@ class ChatViewModel(
      * leftover and deleted it). Defaults to [now] where there is no hub (tests, previews).
      */
     private val hubNow: () -> Long = now,
+    /**
+     * The instant a *claim* about the hub's work may be measured on, or `null` with no
+     * sample of the hub's clock (`HubClock.hubNowMs`): "is this meter still reporting?"
+     * is a claim, and a claim made on the phone's wall clock is worse than none — a phone
+     * twenty minutes fast reads a live meter as a leftover. [hubNow] keeps drawing ages.
+     * Defaults to [hubNow] where there is no hub (tests, previews).
+     */
+    private val hubClaimNow: () -> Long? = hubNow,
     /** Web `makeClientSideId('local')` twin; injectable for deterministic tests. */
     private val localIdGenerator: () -> String = { "local-${UUID.randomUUID()}" },
     /**
@@ -1679,15 +1687,24 @@ class ChatViewModel(
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     /**
-     * The list row's primary attached job for this session, read live (web
+     * The list row this conversation's job verdict rides on, read live (web
      * `useSessionListAttachedJob`): the detail the header renders carries no
-     * attached job, so the delete-confirm copy reads the liveness of this row
-     * instead (`isLive`) — a meter that still reports is the hub's to refuse,
-     * a leftover is the record the store may erase. Null when the list has no
-     * row for the session or the hub reports no job — the hub's 409 fallback
-     * covers that case.
+     * attached job, so the delete-confirm copy reads *this row's* verdict
+     * (`SessionSummary.jobState`) instead of re-deriving liveness from a
+     * heartbeat. Null when the list has no row for the session — the hub's 409
+     * fallback covers that case.
      */
-    val runningAttachedJob: StateFlow<AttachedJob?> = summaryFlow()
+    val listRow: StateFlow<SessionSummary?> = summaryFlow()
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /**
+     * The list row's primary attached job for this session, read live (web
+     * `useSessionListAttachedJob`): what the row draws. Whether it is *work in
+     * progress* is [listRow]'s verdict (`isLive`/`isStale`), never this job's
+     * heartbeat against the phone's clock. Null when the list has no row for the
+     * session or the hub reports no job.
+     */
+    val runningAttachedJob: StateFlow<AttachedJob?> = listRow
         .map { it?.attachedJob }
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, null)
@@ -1705,6 +1722,13 @@ class ChatViewModel(
      * hub's.
      */
     fun hubNowMillis(): Long = hubNow()
+
+    /**
+     * The instant a claim is measured on, or `null` when this phone holds no hub sample:
+     * the delete confirmation asks this whether the meter beside it is still reporting,
+     * while every age on the screen keeps [hubNowMillis].
+     */
+    fun hubClaimNowMillis(): Long? = hubClaimNow()
 
     fun createBotLedgerViewModel(bot: BotSummary): BotLedgerViewModel? {
         val apiClient = botApi ?: return null

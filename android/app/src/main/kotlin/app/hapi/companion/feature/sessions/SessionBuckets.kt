@@ -1,6 +1,8 @@
 package app.hapi.companion.feature.sessions
 
+import app.hapi.protocol.wire.AttachedJobPrimaryState
 import app.hapi.protocol.wire.SessionSummary
+import app.hapi.protocol.wire.jobClaim
 
 /**
  * The "in progress" section's buckets — a port of `bucketRunningSessions` /
@@ -37,17 +39,24 @@ object SessionBuckets {
     fun hasRunningAttachedJob(summary: SessionSummary): Boolean = summary.attachedJob?.isRunning == true
 
     /**
-     * `hasLiveAttachedJob` — the row's job is **still reporting** (`isLiveForSection`:
-     * the newest running heartbeat the projection names, as the web's
-     * `isAttachedJobLive` reads it):
-     * work in progress the hub will not let go of. The delete prompt warns
-     * with this, not with [hasRunningAttachedJob]: a `running` row past the
-     * stale window is a leftover the hub cascades over, and a copy promising a
-     * refusal that will not come is worse than none (web `dialog.delete.attachedJob`,
-     * whose `409 attached_job_running` marks the same split, for a row the list did not show).
+     * `hasLiveAttachedJob` — the row's job is **still reporting**: work in
+     * progress the hub will not let go of. The delete prompt warns with this,
+     * not with [hasRunningAttachedJob]: a `running` row past the stale window is
+     * a leftover the hub cascades over, and a copy promising a refusal that will
+     * not come is worse than none (web `dialog.delete.attachedJob`, whose `409
+     * attached_job_running` marks the same split, for a row the list did not show).
+     *
+     * Read from the row's verdict (`SessionSummary.jobClaim`): the Hub's own answer
+     * when the list asked for it (`?jobStates=true`), aged on the Hub's clock
+     * ([nowMs]); the shared protocol predicate only when the row carries none. No
+     * surface recomputes liveness from a heartbeat any more (2026-12-11 audit, A).
+     *
+     * `nowMs = null` means this device holds no Hub sample, and then the answer is
+     * `false` — **not** `stale`: `jobClaim` refuses to make a claim, and a claim no
+     * one made is not the licence an erase needs (see `HubClock.hubNowMs`).
      */
-    fun hasLiveAttachedJob(summary: SessionSummary, nowMs: Long): Boolean =
-        summary.attachedJob?.isLiveForSection(nowMs) == true
+    fun hasLiveAttachedJob(summary: SessionSummary, nowMs: Long?): Boolean =
+        summary.jobClaim(nowMs) == AttachedJobPrimaryState.LIVE
 
     /**
      * `hasUnarchivedJob`: a process can outlive its session. Its meter stays
@@ -67,16 +76,16 @@ object SessionBuckets {
      * heartbeat stopped is a record the hub cascades over, so keeping a
      * conversation the operator archived, or a "New session" stub, on the
      * strength of it would put something on the list that has no process
-     * behind it. The web reads raw `status` here; the projection's
-     * `latestRunningHeartbeatAt` is what this client has to tell the two apart
-     * (see [hasLiveAttachedJob]).
+     * behind it. That question is the row's verdict ([hasLiveAttachedJob]):
+     * the hub's own answer when the list asked for it, the shared protocol
+     * predicate otherwise — never this client's own reading of a heartbeat.
      */
-    fun hasLiveUnarchivedJob(summary: SessionSummary, nowMs: Long): Boolean =
+    fun hasLiveUnarchivedJob(summary: SessionSummary, nowMs: Long?): Boolean =
         summary.metadata?.lifecycleState != LIFECYCLE_ARCHIVED && hasLiveAttachedJob(summary, nowMs)
 
-    /** `hasInProgressJobSession`: a running job whose heartbeat is live (the newest running one when the hub names it). */
-    fun hasInProgressJobSession(summary: SessionSummary, nowMs: Long): Boolean =
-        summary.attachedJob?.let { hasUnarchivedJob(summary) && !it.isStaleForSection(nowMs) } ?: false
+    /** `hasInProgressJobSession`: a running job whose supervisor still reports — the row's verdict, not a heartbeat count. */
+    fun hasInProgressJobSession(summary: SessionSummary, nowMs: Long?): Boolean =
+        hasUnarchivedJob(summary) && hasLiveAttachedJob(summary, nowMs)
 
     /**
      * `isAgentForegroundThinking`: the hub's `thinking` that belongs in
@@ -99,7 +108,7 @@ object SessionBuckets {
      * (the web's `all`): a live job, or an agent at work or waiting. Quiet
      * connected never floats.
      */
-    fun isPinnedInProgressSession(summary: SessionSummary, nowMs: Long): Boolean =
+    fun isPinnedInProgressSession(summary: SessionSummary, nowMs: Long?): Boolean =
         hasInProgressJobSession(summary, nowMs) || hasAgentInProgressActivity(summary)
 
     /**
@@ -107,7 +116,7 @@ object SessionBuckets {
      * pins keep their pinned section and nothing else floats without work.
      * Operator action outranks the Jobs meter when both apply.
      */
-    fun bucketOf(summary: SessionSummary, nowMs: Long): RunningBucket? {
+    fun bucketOf(summary: SessionSummary, nowMs: Long?): RunningBucket? {
         if (summary.globalPinned == true || summary.pinned == true) return null
         if (!isPinnedInProgressSession(summary, nowMs)) return null
         val agentWorking = hasAgentForegroundWork(summary)
@@ -126,7 +135,7 @@ object SessionBuckets {
      * rest. Order-preserving: the canonical Android sort already orders the
      * rows, so within-bucket order follows it.
      */
-    fun bucketSessionRows(rows: List<SessionRowUi>, nowMs: () -> Long): SessionBucketsUi {
+    fun bucketSessionRows(rows: List<SessionRowUi>, nowMs: () -> Long?): SessionBucketsUi {
         val pinned = rows.takeWhile { it.summary.globalPinned == true || it.summary.pinned == true }
         val jobs = mutableListOf<SessionRowUi>()
         val working = mutableListOf<SessionRowUi>()

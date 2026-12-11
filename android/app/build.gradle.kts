@@ -100,15 +100,15 @@ android {
         minSdk = 26
         targetSdk = 36
         // Berry releases carry an epoch-second code, independent of the
-        // upstream commit count: this repository only has the Android history,
-        // so a commit count would go backwards on the first import.
+        // upstream commit count: the standalone repository only has Android
+        // history, so a commit count would go backwards on the first import.
         versionCode = providers.gradleProperty("berryVersionCode")
             .map(String::toInt)
             .orElse(gitCommitCount ?: 1)
             .get()
         // Berry version = <our semver>-<upstream release it tracks>.
         versionName = providers.gradleProperty("berryVersionName")
-            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.268-stack"))
+            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack"))
             .get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
