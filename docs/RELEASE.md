@@ -2,7 +2,7 @@
 
 ## 版本
 
-- `berryVersionName=0.0.1-v29.268-stack`
+- `berryVersionName=0.0.1-v29.270-stack`
 - `berryVersionCode=<epoch seconds>`（必须大于上一版；Android 用它判断升级）
 - 资产：`berry-hapi-android-<versionName>-<versionCode>.apk` + `checksums.sha256`
 
