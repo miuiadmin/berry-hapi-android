@@ -1,0 +1,71 @@
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.0.1-v29.268-stack'
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Resolve version
+        id: ver
+        working-directory: .
+        run: |
+          tag='${{ inputs.tag }}'
+          name="${tag#v}"
+          code="$(date +%s)"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "asset=berry-hapi-android-$name-$code.apk" >> "$GITHUB_OUTPUT"
+      - name: Tests
+        run: ./gradlew :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest
+      - name: Build signed APK
+        env:
+          HAPI_UPLOAD_KEYSTORE: ${{ secrets.HAPI_UPLOAD_KEYSTORE }}
+          HAPI_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEYSTORE_PASSWORD }}
+          HAPI_UPLOAD_KEY_ALIAS: ${{ secrets.HAPI_UPLOAD_KEY_ALIAS }}
+          HAPI_UPLOAD_KEY_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEY_PASSWORD }}
+        run: |
+          test -n "$HAPI_UPLOAD_KEYSTORE" || { echo 'missing HAPI_UPLOAD_KEYSTORE secret'; exit 1; }
+          ./gradlew :app:assembleRelease \
+            -PberryVersionName="${{ steps.ver.outputs.name }}" \
+            -PberryVersionCode="${{ steps.ver.outputs.code }}"
+      - name: Verify and stage
+        run: |
+          set -euo pipefail
+          apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -1)"
+          test -n "$apk"
+          bt="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          "$bt/apksigner" verify --verbose "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/stage"
+          cp "$apk" "$GITHUB_WORKSPACE/stage/${{ steps.ver.outputs.asset }}"
+          cd "$GITHUB_WORKSPACE/stage"
+          sha256sum "${{ steps.ver.outputs.asset }}" > checksums.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: Berry Hapi Android ${{ steps.ver.outputs.name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            stage/${{ steps.ver.outputs.asset }}
+            stage/checksums.sha256
