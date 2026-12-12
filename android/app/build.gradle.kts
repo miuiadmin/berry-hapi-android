@@ -32,8 +32,8 @@ if (officialBuild) {
     require(clients?.any { client ->
         val info = (client as? Map<*, *>)?.get("client_info") as? Map<*, *>
         val android = info?.get("android_client_info") as? Map<*, *>
-        android?.get("package_name") == "run.hapi.companion"
-    } == true) { "Official Firebase configuration must include run.hapi.companion" }
+        android?.get("package_name") == "com.berry.hapi"
+    } == true) { "Official Firebase configuration must include com.berry.hapi" }
 }
 if (googleServicesFile.exists()) {
     apply(plugin = "com.google.gms.google-services")
@@ -96,7 +96,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "run.hapi.companion"
+        applicationId = "com.berry.hapi"
         minSdk = 26
         targetSdk = 36
         // Berry releases carry an epoch-second code, independent of the
@@ -108,7 +108,7 @@ android {
             .get()
         // Berry version = <our semver>-<upstream release it tracks>.
         versionName = providers.gradleProperty("berryVersionName")
-            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack"))
+            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.3-v29.270-stack"))
             .get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

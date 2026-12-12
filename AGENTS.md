@@ -6,8 +6,8 @@
 
 Berry Hapi 是 Hapi 的 Android 定制客户端。上游提供协议、Hub、Runner 与 Web；我们只做 Android 体验，不在这里改 Hub/Runner。
 
-- 包名：`run.hapi.companion`（保持可覆盖升级）。
-- 版本：`<我们的 semver>-<上游发布号>`，当前 `0.0.1-v29.270-stack`。
+- 应用名：`Berry-HAPI`；包名：`com.berry.hapi`（与上游 `run.hapi.companion` 独立共存，使用独立签名）。
+- 版本：`<我们的 semver>-<上游发布号>`，当前 `0.0.3-v29.270-stack`。
 - 发布：本仓库 GitHub Releases；更新检查只认本仓库 `releases/latest`。
 
 ## 2. 最高原则：客户端优先

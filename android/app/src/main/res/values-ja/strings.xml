@@ -7,7 +7,7 @@
   stay untranslated. Japanese has no plural forms, so plurals only use "other".
 -->
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">HAPI</string>
+    <string name="app_name">Berry-HAPI</string>
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">コピー</string>
