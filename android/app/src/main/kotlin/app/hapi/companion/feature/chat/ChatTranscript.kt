@@ -42,8 +42,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -611,15 +615,20 @@ internal fun ChatTranscript(
     // there is already a row under that key; never insert a second copy.
     val rowIDs = remember(rows) { rows.mapTo(HashSet()) { it.key } }
     val pending = waitingRow?.takeUnless { it.presentationKey == HISTORY_KEY || it.presentationKey in rowIDs }
-    // Telegram / WhatsApp-style outgoing bubble fly-out tracking: seed every
-    // existing outgoing message on first populated frame (and mark empty
-    // sessions ready once initial load settles) so opening history or paging
-    // upward never flies historical user bubbles out.
+    // Telegram / WhatsApp-style outgoing bubble fly-out tracking:
+    // Flights are hoisted above LazyColumn keyed by `sendKey` (`localId` first)
+    // so when an optimistic `waitingRow` hands off to the server-echoed
+    // `UserTextBlock` mid-animation, both items read the exact same live
+    // Animatable with zero snap, zero replay, and zero flicker.
+    val reducedMotion = rememberReducedMotion()
+    val sendFlightScope = rememberCoroutineScope()
     val seenOutgoingKeys = remember(state.sessionId) { mutableSetOf<String>() }
-    val animatedOutgoingKeys = remember(state.sessionId) { mutableSetOf<String>() }
-    val consumedOutgoingKeys = remember(state.sessionId) { mutableSetOf<String>() }
+    val activeSendFlights = remember(state.sessionId) {
+        mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>()
+    }
     val seenTranscriptRowKeys = remember(state.sessionId) { mutableSetOf<String>() }
     var seededInitialOutgoing by remember(state.sessionId) { mutableStateOf(false) }
+    val newlyTriggeredFlights = mutableListOf<String>()
     if (!seededInitialOutgoing) {
         if (rows.isNotEmpty() || pending != null) {
             for (row in rows) {
@@ -634,8 +643,8 @@ internal fun ChatTranscript(
     } else {
         pending?.let { waiting ->
             val sendKey = waiting.outgoingSendKey()
-            if (seenOutgoingKeys.add(sendKey)) {
-                animatedOutgoingKeys.add(sendKey)
+            if (seenOutgoingKeys.add(sendKey) && !reducedMotion) {
+                newlyTriggeredFlights.add(sendKey)
             }
         }
         val hasOverlapWithKnown = seenTranscriptRowKeys.isEmpty() || rows.any { it.key in seenTranscriptRowKeys }
@@ -656,11 +665,34 @@ internal fun ChatTranscript(
                 }
             }
         }
-        if (unseenTailUserKeys.size == 1) {
-            animatedOutgoingKeys.add(unseenTailUserKeys[0])
+        if (unseenTailUserKeys.size == 1 && !reducedMotion) {
+            newlyTriggeredFlights.add(unseenTailUserKeys[0])
         }
         for (row in rows) {
             seenTranscriptRowKeys.add(row.key)
+        }
+    }
+    if (newlyTriggeredFlights.isNotEmpty()) {
+        SideEffect {
+            for (key in newlyTriggeredFlights) {
+                if (key !in activeSendFlights) {
+                    val anim = Animatable(0f)
+                    activeSendFlights[key] = anim
+                    sendFlightScope.launch {
+                        try {
+                            anim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.80f,
+                                    stiffness = 340f,
+                                ),
+                            )
+                        } finally {
+                            activeSendFlights.remove(key)
+                        }
+                    }
+                }
+            }
         }
     }
     val onTranscriptCardExpand = remember(state.sessionId, listState, readingState, targetMessageId, targetVersion) {
@@ -1321,11 +1353,7 @@ internal fun ChatTranscript(
                             }
                             if (userBlock != null && userPresentation != null) {
                                 val sendKey = userBlock.outgoingSendKey()
-                                OutgoingBubbleFlyIn(
-                                    animate = sendKey in animatedOutgoingKeys && sendKey !in consumedOutgoingKeys,
-                                    animationKey = sendKey,
-                                    onConsumed = { consumedOutgoingKeys.add(sendKey) },
-                                ) {
+                                OutgoingBubbleFlyIn(flight = activeSendFlights[sendKey]) {
                                     UserTextBlockView(
                                         userBlock,
                                         userPresentation,
@@ -1441,11 +1469,7 @@ internal fun ChatTranscript(
                                 // Same bubble and footer as a delivered prompt; while
                                 // translation is pending the bubble also says so.
                                 val pendingSendKey = waiting.outgoingSendKey()
-                                OutgoingBubbleFlyIn(
-                                    animate = pendingSendKey in animatedOutgoingKeys && pendingSendKey !in consumedOutgoingKeys,
-                                    animationKey = pendingSendKey,
-                                    onConsumed = { consumedOutgoingKeys.add(pendingSendKey) },
-                                ) {
+                                OutgoingBubbleFlyIn(flight = activeSendFlights[pendingSendKey]) {
                                     UserTextBlockView(
                                         block = waiting.block,
                                         modifier = Modifier.testTag("chat-waiting-row"),
@@ -1658,41 +1682,29 @@ private fun ThreadWaitingRow.outgoingSendKey(): String =
 
 /**
  * Telegram / WhatsApp-style outgoing bubble fly-out from the bottom-right composer send port.
- * Zero-cost passthrough when [animate] is false or reduced motion is active.
+ * Uses a hoisted [Animatable] so handoff from optimistic `waitingRow` to the server-echoed
+ * `UserTextBlock` continues seamlessly mid-flight with zero flicker and zero alignment jump.
+ * Never wraps in `fillMaxWidth()` so `Column(horizontalAlignment = Alignment.End)` stays exact.
  */
 @Composable
 private fun OutgoingBubbleFlyIn(
-    animate: Boolean,
-    animationKey: String,
-    onConsumed: () -> Unit = {},
+    flight: Animatable<Float, AnimationVector1D>?,
     content: @Composable () -> Unit,
 ) {
-    val reducedMotion = rememberReducedMotion()
-    val shouldAnimate = remember(animationKey, reducedMotion) { animate && !reducedMotion }
-    if (!shouldAnimate) {
+    if (flight == null) {
         content()
         return
     }
-    SideEffect { onConsumed() }
-    val progress = remember(animationKey) { Animatable(0f) }
-    LaunchedEffect(animationKey) {
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = BerryDesign.sendBubbleSpring(),
-        )
-    }
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                val p = progress.value
-                transformOrigin = TransformOrigin(1f, 1f)
-                translationY = (1f - p) * 48.dp.toPx()
-                translationX = (1f - p) * 12.dp.toPx()
-                scaleX = 0.84f + 0.16f * p
-                scaleY = 0.80f + 0.20f * p
-                alpha = (p * 2.2f).coerceIn(0.25f, 1f)
-            },
+        modifier = Modifier.graphicsLayer {
+            val p = flight.value.coerceIn(0f, 1.05f)
+            transformOrigin = TransformOrigin(1f, 1f)
+            translationY = (1f - p) * 26.dp.toPx()
+            translationX = (1f - p) * 14.dp.toPx()
+            scaleX = 0.86f + 0.14f * p
+            scaleY = 0.82f + 0.18f * p
+            alpha = (p * 1.8f).coerceIn(0f, 1f)
+        },
     ) {
         content()
     }

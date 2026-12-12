@@ -1,6 +1,13 @@
 package app.hapi.companion.feature.terminal
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.view.WindowCompat
+import app.hapi.companion.ui.theme.hapiTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -178,6 +185,8 @@ internal fun TerminalScreen(
         }
     }
 
+    TerminalImmersiveSystemBars()
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = TerminalCanvasBackground,
@@ -245,15 +254,21 @@ internal fun TerminalScreen(
             }
         },
         bottomBar = {
-            ReadingColumn {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-                    TerminalInputArea(
-                        state = state,
-                        onWrite = viewModel::write,
-                        directInputController = directInputController,
-                        onPasteRequest = ::pasteFromClipboard,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TerminalChromeSurface),
+            ) {
+                ReadingColumn {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                        TerminalInputArea(
+                            state = state,
+                            onWrite = viewModel::write,
+                            directInputController = directInputController,
+                            onPasteRequest = ::pasteFromClipboard,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         },
@@ -498,6 +513,46 @@ private fun ErrorBanner(
             }
         }
     }
+}
+
+@Composable
+private fun TerminalImmersiveSystemBars() {
+    val view = LocalView.current
+    val isAppDark = MaterialTheme.hapiTokens.isDark
+    DisposableEffect(view, isAppDark) {
+        val window = view.context.findTerminalHostActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        if (window != null && controller != null) {
+            runCatching {
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+                @Suppress("DEPRECATION")
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isStatusBarContrastEnforced = false
+                    window.isNavigationBarContrastEnforced = false
+                }
+            }
+        }
+        onDispose {
+            if (controller != null) {
+                runCatching {
+                    controller.isAppearanceLightStatusBars = prevLightStatus ?: !isAppDark
+                    controller.isAppearanceLightNavigationBars = prevLightNav ?: !isAppDark
+                }
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findTerminalHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findTerminalHostActivity()
+    else -> null
 }
 
 @Composable

@@ -292,7 +292,6 @@ fun BotLedgerBar(
                 LedgerChevron(expanded = active, size = 14.dp)
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = BerryDesign.insetDivider(tokens))
     }
 }
 
