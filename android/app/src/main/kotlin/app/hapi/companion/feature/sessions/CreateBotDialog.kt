@@ -737,7 +737,7 @@ private fun PickerSurface(
             .testTag(tag),
         shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape,
         color = tokens.bg,
-        border = BorderStroke(0.8.dp, tokens.border.copy(alpha = 0.8f)),
+        border = BorderStroke(0.8.dp, tokens.border),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

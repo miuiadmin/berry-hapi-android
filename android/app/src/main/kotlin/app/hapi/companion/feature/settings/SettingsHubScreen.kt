@@ -207,8 +207,23 @@ internal fun SettingsHubContent(
                 .testTag("settings-header")
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SettingsFloatingBackButton(onBack = onBack)
+            Text(
+                text = stringResource(R.string.settings_title),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() },
+            )
         }
 
         Column(
@@ -218,12 +233,7 @@ internal fun SettingsHubContent(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            SettingsHubHero(
-                avatarInitial = avatarInitial,
-                title = heroTitle,
-                versionBadge = versionBadge,
-                subtitle = heroSubtitle,
-            )
+            Spacer(Modifier.height(6.dp))
 
             Column(
                 modifier = Modifier.fillMaxWidth(),

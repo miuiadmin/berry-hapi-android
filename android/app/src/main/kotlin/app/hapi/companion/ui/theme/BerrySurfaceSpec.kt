@@ -72,9 +72,13 @@ object BerrySurfaceSpec {
     fun whisperRim(tokens: HapiTokenSet): Color =
         if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
 
-    /** Soft inset hairline divider between rows inside a grouped card or menu. */
+    /**
+     * Soft inset hairline divider between rows inside a grouped card or menu.
+     * Always multiplies existing alpha (`tokens.divider` is already ~8% alpha)
+     * rather than overwriting it with a large constant like `0.50f`.
+     */
     fun insetDivider(tokens: HapiTokenSet): Color =
-        tokens.divider.copy(alpha = if (tokens.isDark) 0.65f else 0.50f)
+        tokens.divider.copy(alpha = (tokens.divider.alpha * if (tokens.isDark) 0.90f else 0.85f).coerceIn(0.04f, 0.16f))
 
     /**
      * Soft pale-gray (light) / frosted-slate (dark) rounded-square chip behind

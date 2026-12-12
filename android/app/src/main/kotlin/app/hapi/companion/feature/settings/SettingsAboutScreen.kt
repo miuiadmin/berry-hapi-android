@@ -555,7 +555,7 @@ internal fun SettingsCrashLogSection(
                 SelectionContainer {
                     Text(
                         text = entry.content,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily),
                         color = tokens.fg,
                     )
                 }

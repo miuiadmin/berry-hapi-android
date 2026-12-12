@@ -249,21 +249,29 @@ fun HapiToastHost(state: HapiToastHostState, modifier: Modifier = Modifier) {
         }
     } else {
         val liveById = liveToasts.associateBy { it.id }
-        // Update/replace existing live slots or mark removed ones for slide-up exit.
+        val liveByKey = liveToasts.mapNotNull { t -> t.words.key?.let { it to t } }.toMap()
+        val matchedLiveIds = HashSet<String>()
+        // Update/replace existing live slots in place (matching by explicit `words.key` first
+        // so replacing a keyed toast never renders both an exiting old copy and a new copy).
         for (i in slots.indices) {
             val slot = slots[i]
+            val slotKey = slot.toast.words.key
             val incoming = liveById[slot.toast.id]
+                ?: slotKey?.let { liveByKey[it] }
             if (incoming == null) {
                 slot.visibleState.targetState = false
-            } else if (incoming != slot.toast) {
-                slots[i] = AnimatedToastSlot(incoming, MutableTransitionState(false).apply { targetState = true })
             } else {
-                slot.visibleState.targetState = true
+                matchedLiveIds.add(incoming.id)
+                if (incoming != slot.toast) {
+                    // Replace in place while keeping the visible slot smoothly mounted (no double popup).
+                    slots[i] = AnimatedToastSlot(incoming, MutableTransitionState(true).apply { targetState = true })
+                } else {
+                    slot.visibleState.targetState = true
+                }
             }
         }
-        val existingIds = slots.mapTo(HashSet()) { it.toast.id }
         liveToasts.forEach { incoming ->
-            if (incoming.id !in existingIds) {
+            if (incoming.id !in matchedLiveIds) {
                 slots.add(AnimatedToastSlot(incoming, MutableTransitionState(false).apply { targetState = true }))
             }
         }

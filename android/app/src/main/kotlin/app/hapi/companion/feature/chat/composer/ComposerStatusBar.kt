@@ -820,7 +820,7 @@ internal fun PendingRequestsPopoverBody(
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 11.sp,
                             // A permission's command reads as what it is (web `font-mono`).
-                            fontFamily = if (target.kind == "permission") FontFamily.Monospace else null,
+                            fontFamily = if (target.kind == "permission") app.hapi.companion.ui.theme.HapiTypography.monoFamily else null,
                         ),
                         color = hint,
                         maxLines = 1,

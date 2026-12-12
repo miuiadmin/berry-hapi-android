@@ -1181,11 +1181,10 @@ internal fun ChatScreen(
             }
         },
         bottomBar = {
-            // A panel open over the conversation takes the composer's place on a
-            // phone (web: `max-sm:hidden`): the sheet then reaches the bottom.
-            // Nor is there a composer for a session that is not there (web: the
-            // page is the one sentence).
-            if (!pendingOpen && !sessionNotFound) {
+            // Keep the composer mounted while the Berry Design pending bottom sheet
+            // slides over it so ChatTranscript's viewport height never shifts by
+            // 130dp and opening/closing the queue never jumps the scroll position.
+            if (!sessionNotFound) {
                 // web: the composer strip is `px-3`.
                 app.hapi.companion.ui.theme.ReadingColumn(horizontal = 12.dp) {
                     // Edge-to-edge (enforced by targetSdk 35+): the bar owns its own

@@ -87,7 +87,7 @@ fun HapiButton(
                     HapiButtonVariant.Outline -> it
                 }
             }
-            .let { if (variant == HapiButtonVariant.Outline) it.border(0.8.dp, tokens.border.copy(alpha = 0.75f), shape) else it }
+            .let { if (variant == HapiButtonVariant.Outline) it.border(0.8.dp, tokens.border, shape) else it }
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,

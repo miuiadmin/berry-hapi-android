@@ -53,13 +53,26 @@ internal fun AppToasts(
     // Heard for as long as it is the same hub in the same language: the words are the key too.
     LaunchedEffect(hubGraph, words) {
         val hub = hubGraph ?: return@LaunchedEffect
+        val recentBySignature = HashMap<String, Long>()
         hub.toasts.collect { event ->
             val (title, body) = incomingToast(event.data.title, event.data.body, words)
+            val route = HubToasts.routeFor(event)
+            // Deduplicate per conversation so a single turn/waiting-for-input transition
+            // never stacks two floating notification toasts for the same chat.
+            val conversationKey = route?.let { "hub-toast:$it" } ?: "hub-toast:$title|${body.orEmpty()}"
+            val signature = "$conversationKey|$title|${body.orEmpty()}"
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val prevMs = recentBySignature[signature]
+            if (prevMs != null && nowMs - prevMs < 2_500L) {
+                return@collect
+            }
+            recentBySignature[signature] = nowMs
             toasts.show(
                 HapiToastWords(
                     title = title,
                     body = body,
-                    onClick = { HubToasts.routeFor(event)?.let { latestNavigate(it) } },
+                    key = conversationKey,
+                    onClick = { route?.let { latestNavigate(it) } },
                 ),
             )
         }

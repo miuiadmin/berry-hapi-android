@@ -200,7 +200,7 @@ class BerryMarkdownFeaturesTest {
         val link = annotated.getLinkAnnotations(0, annotated.length).single().item as LinkAnnotation.Clickable
         assertEquals(TextDecoration.None, link.styles?.style?.textDecoration)
 
-        val codeSpan = annotated.spanStyles.first { it.item.fontFamily == FontFamily.Monospace }
+        val codeSpan = annotated.spanStyles.first { it.item.fontFamily == app.hapi.companion.ui.theme.HapiTypography.monoFamily }
         assertEquals(0.84.em, codeSpan.item.fontSize)
     }
 

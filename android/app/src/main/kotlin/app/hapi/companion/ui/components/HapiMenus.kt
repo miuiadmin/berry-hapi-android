@@ -392,7 +392,7 @@ fun HapiMenuSeparator(modifier: Modifier = Modifier) {
             Modifier
                 .fillMaxWidth()
                 .height(0.5.dp)
-                .background(MaterialTheme.hapiTokens.divider.copy(alpha = 0.65f))
+                .background(app.hapi.companion.ui.theme.BerryDesign.insetDivider(MaterialTheme.hapiTokens))
                 .then(modifier),
         )
     }

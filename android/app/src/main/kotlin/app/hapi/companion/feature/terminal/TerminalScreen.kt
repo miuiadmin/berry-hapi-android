@@ -108,7 +108,7 @@ internal fun pinchFontStepDirection(cumulativeZoom: Float): Boolean? = when {
 
 /** Monospace terminal line style with locked 1.25x line height and disabled font padding. */
 internal fun terminalLineTextStyle(fontSizeSp: Int): TextStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
+    fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
     fontSize = fontSizeSp.sp,
     lineHeight = (fontSizeSp * 1.25f).sp,
     platformStyle = PlatformTextStyle(includeFontPadding = false),
@@ -896,7 +896,7 @@ internal fun TerminalGrid(
                     Text(
                         text = stringResource(R.string.settings_display_terminal_font_option, fontSizeSp),
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = TerminalChromeOnSurface,

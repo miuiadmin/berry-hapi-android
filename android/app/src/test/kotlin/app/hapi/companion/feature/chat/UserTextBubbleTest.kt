@@ -144,7 +144,7 @@ class UserTextBubbleTest {
         assertTrue(code >= 0, paragraph.text)
         assertTrue(
             paragraph.spanStyles.any {
-                it.item.fontFamily == FontFamily.Monospace && it.start <= code && it.end >= code + "npm run".length
+                it.item.fontFamily == app.hapi.companion.ui.theme.HapiTypography.monoFamily && it.start <= code && it.end >= code + "npm run".length
             },
             "an inline code run keeps the monospace face",
         )

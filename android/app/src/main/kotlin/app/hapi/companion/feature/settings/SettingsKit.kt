@@ -476,7 +476,7 @@ internal fun SettingsSmallButton(
         modifier = modifier
             .clip(shape)
             .background(tokens.dialogBg)
-            .border(0.8.dp, tokens.border.copy(alpha = 0.75f), shape)
+            .border(0.8.dp, tokens.border, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .let { if (enabled) it else it.alpha(0.5f) }
             // The border is part of the button's 26px, as in the web's box.

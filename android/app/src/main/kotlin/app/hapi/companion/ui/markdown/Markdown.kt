@@ -143,6 +143,7 @@ import app.hapi.companion.feature.chat.blocks.LocalSearchMatch
 import app.hapi.companion.feature.chat.blocks.LocalSearchWordAnchor
 import app.hapi.companion.feature.chat.blocks.highlightSearchMatches
 import app.hapi.companion.feature.chat.blocks.withRainbowWords
+import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapiTokens
 
 // ── Link handling ────────────────────────────────────────────────────────────
@@ -941,7 +942,7 @@ private fun MarkdownCalloutCard(
             .height(IntrinsicSize.Min)
             .clip(shape)
             .background(colors.blockquoteBackground)
-            .border(0.5.dp, tokens.border.copy(alpha = 0.55f), shape)
+            .border(0.5.dp, tokens.border, shape)
             .testTag("md-callout-${kind.name.lowercase(Locale.ROOT)}"),
     ) {
         Box(
@@ -1155,7 +1156,7 @@ private fun HtmlBlockFallback(literal: String) {
     Text(
         text = literal.trimEnd('\n'),
         style = LocalTextStyle.current.copy(
-            fontFamily = FontFamily.Monospace,
+            fontFamily = HapiTypography.monoFamily,
             fontSize = 14.sp,
             lineHeight = 20.sp,
         ),
@@ -1192,7 +1193,7 @@ private fun MarkdownTable(table: TableBlock, parsed: ParsedMarkdown, preserveSof
                 .fillMaxWidth()
                 .clip(tableShape)
                 .background(colors.tableBackground)
-                .border(0.5.dp, tokens.border.copy(alpha = 0.65f), tableShape)
+                .border(0.5.dp, tokens.border, tableShape)
                 .testTag("md-table"),
         ) {
             Box(
@@ -1257,8 +1258,8 @@ private fun TableGrid(
     val headerBg = colors.tableHeaderBackground
     val zebraTint = (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.025f)
     val zebraBg = zebraTint.compositeOver(colors.tableBackground)
-    val headerRuleColor = tokens.border.copy(alpha = 0.70f)
-    val gridRuleColor = tokens.border.copy(alpha = 0.45f)
+    val headerRuleColor = tokens.border
+    val gridRuleColor = tokens.border.copy(alpha = tokens.border.alpha * 0.7f)
     var dataRowIndex = 0
     val rowBackgrounds = rows.map { row ->
         if (row.isHeader) {
@@ -1764,7 +1765,7 @@ private class InlineContext(
     )
     // Paseo inline code: quiet 0.84em monospace on a soft borderless fill.
     val codeSpanStyle = SpanStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = HapiTypography.monoFamily,
         fontSize = 0.84.em,
         color = colors.inlineCodeForeground,
     )

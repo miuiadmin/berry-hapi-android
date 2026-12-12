@@ -1364,7 +1364,7 @@ private fun PersonaBody(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.hapiTokens.subtleBg.copy(alpha = 0.4f))
+            .background(MaterialTheme.hapiTokens.subtleBg)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,

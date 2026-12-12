@@ -1099,7 +1099,7 @@ private fun BotConfigCard(
                             Text(
                                 text = bot.homeDir,
                                 style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
                                 color = tokens.fg,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -2145,7 +2145,7 @@ private fun RequestEntryCard(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(sessionLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 entry.tool?.takeIf { it.isNotBlank() }?.let { tool ->
-                    Text(tool, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.hapi.hint, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(tool, style = MaterialTheme.typography.bodySmall, fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily, color = MaterialTheme.hapi.hint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             HapiButton(
@@ -2710,7 +2710,7 @@ private fun LedgerTextField(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = tokens.link,
                 focusedLabelColor = tokens.link,
-                unfocusedBorderColor = tokens.border.copy(alpha = if (tokens.isDark) 0.65f else 0.55f),
+                unfocusedBorderColor = tokens.border,
                 focusedContainerColor = berryInsetSurface(tokens),
                 unfocusedContainerColor = berryInsetSurface(tokens),
             ),

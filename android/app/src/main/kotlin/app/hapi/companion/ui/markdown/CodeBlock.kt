@@ -453,7 +453,7 @@ fun CodeBlock(
     }
 
     val blockShape = RoundedCornerShape(CodeBlockRadius)
-    val frameBorderColor = tokens.border.copy(alpha = 0.55f)
+    val frameBorderColor = tokens.border
     Box(modifier) {
         Box(
             modifier = Modifier
