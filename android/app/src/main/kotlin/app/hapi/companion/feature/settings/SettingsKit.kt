@@ -18,7 +18,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -210,7 +217,9 @@ internal fun SettingsHeader(title: String, onBack: (() -> Unit)?) {
         modifier = Modifier
             .fillMaxWidth()
             .background(BerrySurfaceSpec.groupedCanvas(tokens))
-            .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+            )
             .testTag("settings-header")
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -547,10 +556,14 @@ internal fun SettingsMeter(
     }
 }
 
-/** The hairline between two rows of a card. */
+/** The Berry Design inset hairline between two rows of a grouped card. */
 @Composable
 internal fun SettingsDivider() {
-    HorizontalDivider(thickness = 0.5.dp, color = BerrySurfaceSpec.insetDivider(MaterialTheme.hapiTokens))
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        thickness = 0.5.dp,
+        color = BerrySurfaceSpec.insetDivider(MaterialTheme.hapiTokens),
+    )
 }
 
 /** The label of a row or a field: `text-sm font-medium` in the foreground. */

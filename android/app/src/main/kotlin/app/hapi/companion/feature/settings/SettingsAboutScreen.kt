@@ -1,11 +1,16 @@
 package app.hapi.companion.feature.settings
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,10 +22,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,14 +43,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.BuildConfig
@@ -49,9 +65,9 @@ import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.di.localizedForAppLanguage
+import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.LocalHapiToasts
-import app.hapi.companion.ui.components.PrivacyPolicyLink
 import app.hapi.companion.ui.components.Text
 import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapiTokens
@@ -226,20 +242,29 @@ internal fun SettingsAboutContent(
         BerryAboutHero()
         SettingsSection(title = stringResource(R.string.settings_section_about)) {
             SettingsWebsiteRow()
-            SettingsDivider()
-            SettingsRow(label = stringResource(R.string.settings_app_version), value = BuildConfig.VERSION_NAME)
-            SettingsDivider()
+            BerryAboutInsetDivider()
+            BerryAboutRow(
+                icon = HapiIcons.Info,
+                label = stringResource(R.string.settings_app_version),
+                value = BuildConfig.VERSION_NAME,
+            )
+            BerryAboutInsetDivider()
             // The hub is its own program: its build is what its `/health` names, and the row says so rather than
             // repeating the app's version under a different label (P6s).
-            SettingsRow(
+            BerryAboutRow(
+                icon = HapiIcons.ToolTerminal,
                 label = stringResource(R.string.settings_about_hub_build),
                 value = hubBuildValue(hubBuild) ?: stringResource(R.string.settings_value_missing),
                 modifier = Modifier.testTag("settings-about-hub-build"),
             )
-            SettingsDivider()
-            SettingsRow(label = stringResource(R.string.settings_protocol_version), value = SUPPORTED_PROTOCOL_VERSION.toString())
-            SettingsDivider()
-            PrivacyPolicyLink()
+            BerryAboutInsetDivider()
+            BerryAboutRow(
+                icon = HapiIcons.ToolCode,
+                label = stringResource(R.string.settings_protocol_version),
+                value = SUPPORTED_PROTOCOL_VERSION.toString(),
+            )
+            BerryAboutInsetDivider()
+            BerryPrivacyPolicyRow()
         }
         // The app's own upgrade path: the fork publishes APKs to a public release
         // feed, and this build compares their version code with its own.
@@ -252,23 +277,54 @@ internal fun SettingsAboutContent(
             )
         }
         SettingsSection(title = stringResource(R.string.settings_about_backup_title)) {
-            SettingsRow(
-                label = stringResource(R.string.settings_about_backup_title),
-                description = stringResource(R.string.settings_about_backup_description),
-            )
-            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SettingsFilledButton(stringResource(R.string.settings_about_backup_export), onExportBackup, Modifier.testTag("settings-backup-export"), enabled = !busy)
-                SettingsFilledButton(stringResource(R.string.settings_about_backup_import), onImportBackup, Modifier.testTag("settings-backup-import"), enabled = !busy)
-            }
-            if (error != null) {
-                Text(
-                    text = stringResource(error),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp).testTag(
-                        if (error == R.string.settings_about_backup_export_error) "settings-backup-export-error" else "settings-backup-import-error",
-                    ),
-                )
+            val tokens = MaterialTheme.hapiTokens
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    BerryAboutIconChip(HapiIcons.Archive)
+                    Text(
+                        text = stringResource(R.string.settings_about_backup_description),
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                        color = tokens.hint,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    BerryAboutActionButton(
+                        label = stringResource(R.string.settings_about_backup_export),
+                        onClick = onExportBackup,
+                        primary = true,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).testTag("settings-backup-export"),
+                    )
+                    BerryAboutActionButton(
+                        label = stringResource(R.string.settings_about_backup_import),
+                        onClick = onImportBackup,
+                        primary = false,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).testTag("settings-backup-import"),
+                    )
+                }
+                if (error != null) {
+                    Text(
+                        text = stringResource(error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag(
+                            if (error == R.string.settings_about_backup_export_error) "settings-backup-export-error" else "settings-backup-import-error",
+                        ),
+                    )
+                }
             }
         }
     }
@@ -277,36 +333,44 @@ internal fun SettingsAboutContent(
 @Composable
 private fun BerryAboutHero() {
     val tokens = MaterialTheme.hapiTokens
-    val badgeShape = RoundedCornerShape(22.dp)
+    val badgeShape = RoundedCornerShape(24.dp)
     val shortVersion = remember { "v${BuildConfig.VERSION_NAME.substringBefore('-')}" }
+    val emblemBrush = remember(tokens.isDark) {
+        if (tokens.isDark) {
+            Brush.linearGradient(listOf(Color(0xFF2B2F3A), Color(0xFF1A1D24)))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFF23262E), Color(0xFF111318)))
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 4.dp),
+            .padding(top = 6.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(76.dp)
                 .shadow(
-                    elevation = 14.dp,
+                    elevation = 16.dp,
                     shape = badgeShape,
                     clip = false,
                     ambientColor = BerryDesign.shadowAmbient(tokens),
                     spotColor = BerryDesign.shadowSpot(tokens),
                 )
                 .clip(badgeShape)
-                .background(BerryDesign.elevatedSurface(tokens), badgeShape)
-                .border(0.5.dp, BerryDesign.whisperRim(tokens), badgeShape),
+                .background(emblemBrush, badgeShape)
+                .border(0.5.dp, Color.White.copy(alpha = 0.14f), badgeShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = "B",
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 30.sp,
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
                 ),
-                color = tokens.fg,
+                color = Color.White,
             )
         }
         Spacer(Modifier.height(14.dp))
@@ -317,24 +381,26 @@ private fun BerryAboutHero() {
             Text(
                 text = "Berry-HAPI",
                 style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 20.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
                 ),
                 color = tokens.fg,
             )
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(9.dp))
                     .background(BerryDesign.badgeFill(tokens))
+                    .border(0.5.dp, BerryDesign.whisperRim(tokens), RoundedCornerShape(9.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = shortVersion,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                     ),
-                    color = tokens.fg.copy(alpha = 0.82f),
+                    color = tokens.fg.copy(alpha = 0.78f),
                 )
             }
         }
@@ -345,6 +411,149 @@ private fun BerryAboutHero() {
             color = tokens.hint,
         )
     }
+}
+
+@Composable
+internal fun BerryAboutIconChip(icon: ImageVector, tint: Color = MaterialTheme.hapiTokens.fg.copy(alpha = 0.86f)) {
+    val tokens = MaterialTheme.hapiTokens
+    Box(
+        modifier = Modifier
+            .size(BerryDesign.IconChipSize)
+            .clip(BerryDesign.IconChipShape)
+            .background(BerryDesign.iconChipFill(tokens)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+/** Text-aligned Berry Design inset hairline (`start = 64.dp` clears the 32dp icon chip + 14dp gap). */
+@Composable
+internal fun BerryAboutInsetDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 64.dp, end = 18.dp),
+        thickness = 0.5.dp,
+        color = BerryDesign.insetDivider(MaterialTheme.hapiTokens),
+    )
+}
+
+@Composable
+internal fun BerryAboutRow(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    value: String? = null,
+    valueColor: Color? = null,
+    showChevron: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BerryAboutIconChip(icon)
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = tokens.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (value != null) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                color = valueColor ?: tokens.hint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.85f, fill = false),
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = HapiIcons.Chevron,
+                contentDescription = null,
+                tint = tokens.hint.copy(alpha = 0.72f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BerryAboutActionButton(
+    label: String,
+    onClick: () -> Unit,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    val shape = BerryDesign.ControlShape
+    val bg = if (primary) tokens.button else BerryDesign.groupedCanvas(tokens)
+    val fg = if (primary) tokens.buttonText else tokens.fg
+    Box(
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .then(if (!primary) Modifier.border(0.5.dp, BerryDesign.whisperRim(tokens), shape) else Modifier)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (enabled) Modifier else Modifier.alpha(0.5f))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BerryPrivacyPolicyRow() {
+    val context = LocalContext.current
+    BerryAboutRow(
+        icon = Icons.Outlined.Lock,
+        label = stringResource(R.string.privacy_policy),
+        showChevron = true,
+        onClick = {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://hapi.run/docs/privacy")))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, R.string.privacy_open_failed, Toast.LENGTH_SHORT).show()
+            }
+        },
+        modifier = Modifier.testTag("privacy-policy"),
+    )
 }
 
 @Composable
@@ -359,26 +568,48 @@ internal fun SettingsCrashLogSection(
         title = stringResource(R.string.berry_crash_title),
         modifier = Modifier.testTag("settings-crash-section"),
     ) {
-        SettingsRow(
-            label = entry.summary,
-            description = entry.timestampIso.takeIf { it.isNotBlank() },
-            onClick = { expanded = !expanded },
-            trailing = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .testTag("settings-crash-summary"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BerryAboutIconChip(HapiIcons.Info)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(if (expanded) R.string.berry_crash_collapse else R.string.berry_crash_expand),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.link,
+                    text = entry.summary,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                    color = tokens.fg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            },
-            modifier = Modifier.testTag("settings-crash-summary"),
-        )
+                entry.timestampIso.takeIf { it.isNotBlank() }?.let { ts ->
+                    Text(
+                        text = ts,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.hint,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(if (expanded) R.string.berry_crash_collapse else R.string.berry_crash_expand),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = tokens.link,
+            )
+        }
         if (expanded) {
-            SettingsDivider()
+            BerryAboutInsetDivider()
             val boxShape = BerryDesign.ControlShape
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
                     .heightIn(max = 260.dp)
                     .clip(boxShape)
                     .background(tokens.codeBg)
@@ -400,18 +631,20 @@ internal fun SettingsCrashLogSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 18.dp, end = 18.dp, bottom = 16.dp, top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SettingsSmallButton(
+            BerryAboutActionButton(
                 label = stringResource(R.string.berry_crash_copy),
                 onClick = onCopy,
-                modifier = Modifier.testTag("settings-crash-copy"),
+                primary = true,
+                modifier = Modifier.weight(1f).testTag("settings-crash-copy"),
             )
-            SettingsSmallButton(
+            BerryAboutActionButton(
                 label = stringResource(R.string.berry_crash_clear),
                 onClick = onClear,
-                modifier = Modifier.testTag("settings-crash-clear"),
+                primary = false,
+                modifier = Modifier.weight(1f).testTag("settings-crash-clear"),
             )
         }
     }
@@ -420,9 +653,12 @@ internal fun SettingsCrashLogSection(
 @Composable
 internal fun SettingsWebsiteRow() {
     val uriHandler = LocalUriHandler.current
-    SettingsRow(
+    BerryAboutRow(
+        icon = HapiIcons.ToolEye,
         label = stringResource(R.string.settings_about_website),
-        trailing = { Text("hapi.run", color = MaterialTheme.hapiTokens.link) },
+        value = "hapi.run",
+        valueColor = MaterialTheme.hapiTokens.link,
+        showChevron = true,
         onClick = { runCatching { uriHandler.openUri("https://hapi.run") } },
         modifier = Modifier.testTag("settings-about-website"),
     )
