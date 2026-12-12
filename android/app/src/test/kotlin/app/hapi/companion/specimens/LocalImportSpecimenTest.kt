@@ -157,7 +157,7 @@ class LocalImportSpecimenTest {
         val selectAll = rel(tag("local-import-select-all"))
         assertClose(8.dp, selectAll.left - clearAll.right, "8 apart")
         assertClose(368.dp, selectAll.right, "the last ends 20 inside")
-        assertClose(clearAll.midY(), count.midY(), "the count is on the buttons' middle")
+        assertClose(clearAll.midY(), count.midY() - dialog.top, "the count is on the buttons' middle")
         assertClose(20.dp, box(text("全部目录")).left - dialog.left, "its text reads from the left")
         val rows = compose.onAllNodesWithTag("local-import-row", useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(3, rows.size)
@@ -175,7 +175,7 @@ class LocalImportSpecimenTest {
         val confirm = rel(tag("local-import-confirm"))
         assertClose(8.dp, confirm.left - cancel.right, "8 apart")
         assertClose(368.dp, confirm.right, "the last ends 20 inside")
-        assertClose(20.dp, dialog.bottom - confirm.bottom, "and 20 above the bottom")
+        assertClose(20.dp, dialog.height() - confirm.bottom, "and 20 above the bottom")
         val close = rel(tag("hapi-dialog-close"))
         assertBox(close, left = 342f, top = 14f, width = 32f, height = 32f, "the close button: 14 inside the edge")
     }

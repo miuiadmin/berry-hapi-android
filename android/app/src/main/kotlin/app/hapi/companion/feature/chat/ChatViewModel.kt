@@ -2,6 +2,7 @@ package app.hapi.companion.feature.chat
 
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.attachments.AttachmentPolicy
 import app.hapi.companion.feature.chat.attachments.ComposerAttachmentFailure
@@ -1661,8 +1662,9 @@ class ChatViewModel(
     initialTarget: ChatOpenTarget? = null,
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        if (throwable is CancellationException) throw throwable
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
         runCatching { android.util.Log.w("ChatViewModel", "Uncaught coroutine failure", throwable) }
+        CrashLogStore.recordNonFatal("ChatViewModel", throwable)
     }
 
     // The holder's scope is a Default worker scope, NOT the coordinator's
@@ -10575,10 +10577,12 @@ class ChatViewModel(
         return agentSessionId != null && !metadata.machineId.isNullOrBlank()
     }
 
-    // Web's assistant-ui drops blank reasoning parts; hide them before native
-    // presentation too, including in nested agent processes.
+    // Web's assistant-ui drops blank reasoning parts; keep truncated ones so
+    // the reader can still tap to expand and load their full body on demand.
     private fun filterEmptyReasoning(blocks: List<ChatBlock>): List<ChatBlock> =
-        blocks.filterNot { it is AgentReasoningBlock && it.text.isBlank() }.onEach { block ->
+        blocks.filterNot {
+            it is AgentReasoningBlock && it.text.isBlank() && !blockTextPendingFull(it.id)
+        }.onEach { block ->
             if (block is ToolCallBlock && block.children.isNotEmpty()) {
                 block.children = filterEmptyReasoning(block.children)
             }

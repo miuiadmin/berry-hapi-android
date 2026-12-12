@@ -134,7 +134,7 @@ fun HapiAlertDialog(
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = edgeInset)
+                .padding(horizontal = edgeInset, vertical = 24.dp)
                 .widthIn(max = 512.dp)
                 .graphicsLayer {
                     scaleX = scale
@@ -249,7 +249,7 @@ fun HapiDialogError(text: String, modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .testTag("hapi-dialog-error")
-            .background(if (dark) HapiPalette.red900.copy(alpha = 0.2f) else HapiPalette.red50, RoundedCornerShape(6.dp))
+            .background(if (dark) HapiPalette.red900.copy(alpha = 0.2f) else HapiPalette.red50, RoundedCornerShape(14.dp))
             .padding(12.dp),
     ) {
         Text(

@@ -150,8 +150,10 @@ class CrashLogStoreTest {
 
         CrashLogStore.recordNonFatal("channels", IllegalStateException("oem failure"))
         val second = assertNotNull(CrashLogStore.read(app))
+        assertEquals("[channels] java.lang.IllegalStateException: oem failure", second.summary)
         assertTrue(second.content.contains("feed failure"))
         assertTrue(second.content.contains("oem failure"))
+        assertTrue(second.content.indexOf("oem failure") < second.content.indexOf("feed failure"))
         assertTrue(File(app.filesDir, "crash-logs/last-crash.txt").length() <= CrashLogStore.MAX_BYTES.toLong())
     }
 }

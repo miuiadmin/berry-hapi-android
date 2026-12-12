@@ -83,9 +83,9 @@ import kotlin.math.min
 object HapiDatePickerDefaults {
     /** `w-72`, less on a screen narrower than that and the margins. */
     val Width: Dp = 288.dp
-    val Shape = RoundedCornerShape(12.dp)
-    val DayShape = RoundedCornerShape(8.dp)
-    val ArrowShape = RoundedCornerShape(8.dp)
+    val Shape = RoundedCornerShape(24.dp)
+    val DayShape = RoundedCornerShape(12.dp)
+    val ArrowShape = RoundedCornerShape(12.dp)
     /** `mb-2` under the month's name, `mb-1` under the weekdays, `mt-2` over the footer. */
     val Gaps: Dp = 8.dp
     // Whole line boxes (`leading-[15px]`): the row is as tall as the line, in
@@ -164,6 +164,7 @@ fun HapiDateRangePickerPanel(
     val firstWeekday = month.atDay(1).dayOfWeek.value % 7 // Sunday first, as `getDay()`
     // The web's picker is a dialog with this name.
     val label = stringResource(R.string.sessions_time_filter_label)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Column(
         // The tag comes first, so that the node it names is the whole box, its hairline included.
         modifier
@@ -173,11 +174,16 @@ fun HapiDateRangePickerPanel(
                 testTagsAsResourceId = true
             }
             .width(width)
-            // `rounded-xl border bg p-3 shadow-xl`: the hairline is part of the box, then the 12px of padding.
-            .shadow(16.dp, HapiDatePickerDefaults.Shape, clip = false)
+            .shadow(
+                elevation = 20.dp,
+                shape = HapiDatePickerDefaults.Shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .clip(HapiDatePickerDefaults.Shape)
-            .background(tokens.bg, HapiDatePickerDefaults.Shape)
-            .border(1.dp, tokens.border, HapiDatePickerDefaults.Shape)
+            .background(tokens.dialogBg, HapiDatePickerDefaults.Shape)
+            .border(0.5.dp, subtleRim, HapiDatePickerDefaults.Shape)
             .padding(1.dp)
             .padding(12.dp),
     ) {
@@ -363,6 +369,9 @@ internal fun datePickerPosition(
     return DatePickerPosition(left, top, width, maxHeight)
 }
 
+/** Transparent outer shadow safety frame around [HapiDateRangePickerPanel] inside [HapiDateRangePickerPopup]. */
+private val DatePickerShadowPad: Dp = 22.dp
+
 /**
  * Places a nested picker using the anchor bounds relative to the attached
  * activity window, after Android has fitted its menu to the display.
@@ -370,6 +379,7 @@ internal fun datePickerPosition(
 internal class DatePickerPositionProvider(
     private val anchor: () -> IntRect?,
     private val density: Density,
+    private val shadowPad: Int = 0,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -379,6 +389,8 @@ internal class DatePickerPositionProvider(
     ): IntOffset {
         val row = anchor() ?: return IntOffset.Zero
         val margin = with(density) { 8.dp.roundToPx() }
+        val visibleWidth = (popupContentSize.width - shadowPad * 2).coerceAtLeast(0)
+        val visibleHeight = (popupContentSize.height - shadowPad * 2).coerceAtLeast(0)
         // The menu's visual row is 36dp even if the anchor includes a larger touch target.
         val visualHeight = minOf(row.height, with(density) { 36.dp.roundToPx() })
         val visualTop = row.top + (row.height - visualHeight) / 2
@@ -387,14 +399,14 @@ internal class DatePickerPositionProvider(
             anchorBottom = visualTop + visualHeight,
             anchorRight = row.right,
             anchorCenter = windowSize.width / 2,
-            pickerWidth = popupContentSize.width,
-            pickerHeight = popupContentSize.height,
+            pickerWidth = visibleWidth,
+            pickerHeight = visibleHeight,
             viewportWidth = windowSize.width,
             viewportHeight = windowSize.height,
             margin = margin,
             gap = margin,
         )
-        return IntOffset(position.left, position.top)
+        return IntOffset(position.left - shadowPad, position.top - shadowPad)
     }
 }
 
@@ -433,34 +445,39 @@ fun HapiDateRangePickerPopup(
     val screenWidth = with(density) { view.resources.displayMetrics.widthPixels }
     val screenHeight = with(density) { view.resources.displayMetrics.heightPixels }
     val margin = with(density) { 8.dp.roundToPx() }
+    val shadowPadPx = with(density) { DatePickerShadowPad.roundToPx() }
     val selection = remember { DateRangeSelection(currentStart, currentEnd) }
     Popup(
         onDismissRequest = onDismissRequest,
-        properties = PopupProperties(focusable = false),
-        popupPositionProvider = remember(anchor, density) { DatePickerPositionProvider(anchor, density) },
+        properties = PopupProperties(focusable = false, clippingEnabled = false),
+        popupPositionProvider = remember(anchor, density, shadowPadPx) {
+            DatePickerPositionProvider(anchor, density, shadowPad = shadowPadPx)
+        },
     ) {
         val scale = rememberIosPopupScale(initialScale = 0.92f)
-        HapiDateRangePickerPanel(
-            start = selection.start,
-            end = selection.end,
-            activityEpochDays = activityEpochDays,
-            today = today,
-            onPick = { day ->
-                if (selection.pick(day)) onRangeChanged(selection.start, selection.end) else onRangeChanged(selection.start, null)
-            },
-            onClear = {
-                selection.clear()
-                onRangeChanged(null, null)
-            },
-            modifier = modifier
-                .widthIn(max = with(density) { (screenWidth - margin * 2).toDp() })
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    transformOrigin = TransformOrigin(0.5f, 0f)
+        Box(Modifier.padding(DatePickerShadowPad)) {
+            HapiDateRangePickerPanel(
+                start = selection.start,
+                end = selection.end,
+                activityEpochDays = activityEpochDays,
+                today = today,
+                onPick = { day ->
+                    if (selection.pick(day)) onRangeChanged(selection.start, selection.end) else onRangeChanged(selection.start, null)
                 },
-            // `max-h-[calc(100dvh-1rem)]`: what is left of the screen inside the margins.
-            maxHeight = with(density) { (screenHeight - margin * 2).toDp() },
-        )
+                onClear = {
+                    selection.clear()
+                    onRangeChanged(null, null)
+                },
+                modifier = modifier
+                    .widthIn(max = with(density) { (screenWidth - margin * 2).toDp() })
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    },
+                // `max-h-[calc(100dvh-1rem)]`: what is left of the screen inside the margins.
+                maxHeight = with(density) { (screenHeight - margin * 2).toDp() },
+            )
+        }
     }
 }

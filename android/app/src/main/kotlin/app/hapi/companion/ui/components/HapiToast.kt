@@ -77,7 +77,8 @@ const val HAPI_TOAST_DURATION_MS: Long = 6_000
 
 /** Web `max-w-sm`: a toast is at most this wide. */
 private val ToastMaxWidth = 384.dp
-private val ToastShape = RoundedCornerShape(8.dp)
+private val ToastCornerRadius = 20.dp
+private val ToastShape = RoundedCornerShape(ToastCornerRadius)
 
 /**
  * How far up a card has to be lifted to be taken away: a third of itself, but never more than
@@ -311,6 +312,7 @@ internal fun HapiToastCard(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentHaptics by rememberUpdatedState(haptics)
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = modifier
@@ -318,11 +320,19 @@ internal fun HapiToastCard(
             .fillMaxWidth()
             // The card follows the finger: an offset in the placement, so what it covers moves with it.
             .offset { IntOffset(0, lifted.roundToInt()) }
-            .drawWithCache { softShadow(tokens.bg, 8.dp, Color.Black.copy(alpha = 0.10f), blur = 15.dp, offsetY = 10.dp) }
+            .drawWithCache {
+                softShadow(
+                    fill = tokens.dialogBg,
+                    cornerRadius = ToastCornerRadius,
+                    shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.32f else 0.10f),
+                    blur = 18.dp,
+                    offsetY = 8.dp,
+                )
+            }
             .clip(ToastShape)
-            .background(tokens.bg)
-            .border(1.dp, tokens.border, ToastShape)
-            .drawWithCache { drawFrostedGlassRim(cornerRadius = 8.dp, isDark = tokens.isDark) }
+            .background(tokens.dialogBg, ToastShape)
+            .border(0.5.dp, subtleRim, ToastShape)
+            .drawWithCache { drawFrostedGlassRim(cornerRadius = ToastCornerRadius, isDark = tokens.isDark) }
             // The card itself only closes the toast: no ripple of its own.
             .clickable(interactionSource = null, indication = null, onClick = onClick)
             .then(
@@ -463,7 +473,7 @@ private fun ToastWord(label: String, onClick: () -> Unit, ink: Color, pressedBg:
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .height(24.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(if (pressed) pressedBg else Color.Transparent)
                 .testTag("$tag-word")
                 .padding(horizontal = 8.dp),

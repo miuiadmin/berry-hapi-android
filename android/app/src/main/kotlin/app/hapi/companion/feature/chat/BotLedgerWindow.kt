@@ -83,6 +83,8 @@ internal fun BotLedgerWindow(
         // modal) without changing its flags, theme, focus or keyboard configuration.
         SideEffect {
             val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setDimAmount(0f)
             @Suppress("DEPRECATION")
             run {
                 window.statusBarColor = Color.TRANSPARENT

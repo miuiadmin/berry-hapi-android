@@ -96,7 +96,7 @@ class CodexPiImportSpecimenTest {
         assertEquals(clock.format(java.util.Date(1796370000000L)) + " · 7 条消息", words(dates[1]), "the message count after the date")
         assertEquals(clock.format(java.util.Date(1796360000000L)), words(dates[2]), "and none where the scanner counted none")
         assertClose(368.dp, rel(tag("local-import-confirm")).right, "the last ends 20 inside")
-        assertClose(20.dp, dialog.bottom - rel(tag("local-import-confirm")).bottom, "and 20 above the bottom")
+        assertClose(20.dp, dialog.height() - rel(tag("local-import-confirm")).bottom, "and 20 above the bottom")
     }
 
     /**
@@ -140,7 +140,7 @@ class CodexPiImportSpecimenTest {
         assertTrue(original.left < fork.left && fork.left < imported.left, "Original, then Fork, then Imported (${original.left}, ${fork.left}, ${imported.left})")
         assertClose(8.dp, fork.left - (original.left + original.width()), "8 apart")
         assertEquals(3, compose.onAllNodesWithText("原会话", useUnmergedTree = true).fetchSemanticsNodes().size, "every history is an original here, as on the web")
-        assertClose(20.dp, dialog.bottom - rel(tag("codex-import-confirm")).bottom, "20 above the bottom")
+        assertClose(20.dp, dialog.height() - rel(tag("codex-import-confirm")).bottom, "20 above the bottom")
         // `variant="secondary"`: the secondary ground, where the shared dialog's Import is the filled one.
         // That Import is the secondary button here is read on the emulator, from the walk's shots: a plain test run captures
         // nothing, and a dialog's view does not draw into a canvas.

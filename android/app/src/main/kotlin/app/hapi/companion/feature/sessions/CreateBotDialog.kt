@@ -141,7 +141,7 @@ fun CreateBotDialog(
     val reducedMotion = rememberReducedMotion()
 
     var name by rememberSaveable { mutableStateOf("") }
-    var purpose by rememberSaveable { mutableStateOf("") }
+    var purpose by remember { mutableStateOf("") }
     var machineId by rememberSaveable { mutableStateOf<String?>(null) }
     var agent by rememberSaveable { mutableStateOf<String?>(null) }
     var permissionMode by rememberSaveable { mutableStateOf<String?>(null) }

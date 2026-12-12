@@ -102,7 +102,9 @@ object CrashLogStore {
             val file = logFile(context)
             synchronized(ioLock) {
                 val existing = readTextBoundedUnlocked(file)
-                val combined = if (existing.isNullOrBlank()) entry else existing + NON_FATAL_SEPARATOR + entry
+                // Newest-first so the 32KB cap always keeps the most recent crash/error
+                // and read()'s first Summary:/Time: line always reflects the latest entry.
+                val combined = if (existing.isNullOrBlank()) entry else entry + NON_FATAL_SEPARATOR + existing
                 writeSyncUnlocked(file, capUtf8Bytes(combined, MAX_BYTES))
             }
         } catch (_: Throwable) {

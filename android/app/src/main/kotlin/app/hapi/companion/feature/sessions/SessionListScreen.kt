@@ -177,6 +177,7 @@ import app.hapi.data.store.BotListState
 import app.hapi.protocol.wire.AttachedJob
 import app.hapi.protocol.wire.AttachedJobPrimaryState
 import app.hapi.protocol.wire.botOwningSession
+import app.hapi.protocol.wire.listableBots
 import app.hapi.protocol.wire.PrChipDisplayProfile
 import app.hapi.protocol.wire.getPrimaryGithubPrRef
 import app.hapi.protocol.wire.PendingRequest
@@ -531,58 +532,73 @@ fun SessionListScreen(
                         }
                     }
                     if (state.rows.isEmpty()) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            if (showBotsSection) {
-                                BotsSection(
-                                    state = botListState,
-                                    onOpenSession = { sessionId ->
-                                        markReturningSession(sessionId)
-                                        viewModel.onSessionOpened(sessionId)
-                                        onOpenSession(sessionId, null)
-                                    },
-                                    onArchiveBot = viewModel::archiveBot,
-                                    onRetry = viewModel::refreshBots,
-                                    modifier = Modifier.padding(horizontal = 6.dp),
-                                    collapsed = state.botsCollapsed,
-                                    onToggleCollapsed = { viewModel.setBotsSectionCollapsed(!state.botsCollapsed) },
-                                    compactRows = state.compactRows,
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                val contentSearch = state.contentSearch
-                                val showContentEmpty = contentSearchActive && (
-                                    contentSearch is ContentSearchState.TooShort ||
-                                        (
-                                            contentSearch is ContentSearchState.Ready &&
-                                                !contentSearch.hasPotentiallyIncompleteResults
-                                            )
+                        val hasBots = showBotsSection && hasVisibleBotsSection(botListState)
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val viewportHeight = if (constraints.hasBoundedHeight) maxHeight else 220.dp
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                if (showBotsSection) {
+                                    BotsSection(
+                                        state = botListState,
+                                        onOpenSession = { sessionId ->
+                                            markReturningSession(sessionId)
+                                            viewModel.onSessionOpened(sessionId)
+                                            onOpenSession(sessionId, null)
+                                        },
+                                        onArchiveBot = viewModel::archiveBot,
+                                        onRetry = viewModel::refreshBots,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                        collapsed = state.botsCollapsed,
+                                        onToggleCollapsed = { viewModel.setBotsSectionCollapsed(!state.botsCollapsed) },
+                                        compactRows = state.compactRows,
                                     )
-                                when {
-                                    // The lens is still reading (or failed): the line above
-                                    // says so, and "nothing matches" would be a guess about
-                                    // ids it has not read yet (web guards the same way).
-                                    state.scratchlistPending -> Box(Modifier)
-                                    state.isSearching -> SearchEmptyState(
-                                        query = state.searchQuery,
-                                        excluding = state.isExcluding,
-                                    )
-                                    contentSearchActive -> if (showContentEmpty) {
-                                        ContentSearchEmptyState(contentSearch)
-                                    } else {
-                                        // Loading/error/incomplete already have their
-                                        // banner above; the web shows no empty text there.
-                                        Box(Modifier)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = if (hasBots) minOf(viewportHeight, 220.dp) else viewportHeight),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val contentSearch = state.contentSearch
+                                    val showContentEmpty = contentSearchActive && (
+                                        contentSearch is ContentSearchState.TooShort ||
+                                            (
+                                                contentSearch is ContentSearchState.Ready &&
+                                                    !contentSearch.hasPotentiallyIncompleteResults
+                                                )
+                                        )
+                                    when {
+                                        // The lens is still reading (or failed): the line above
+                                        // says so, and "nothing matches" would be a guess about
+                                        // ids it has not read yet (web guards the same way).
+                                        state.scratchlistPending -> Box(Modifier)
+                                        state.isSearching -> SearchEmptyState(
+                                            query = state.searchQuery,
+                                            excluding = state.isExcluding,
+                                            scrollable = false,
+                                        )
+                                        contentSearchActive -> if (showContentEmpty) {
+                                            ContentSearchEmptyState(contentSearch, scrollable = false)
+                                        } else {
+                                            // Loading/error/incomplete already have their
+                                            // banner above; the web shows no empty text there.
+                                            Box(Modifier)
+                                        }
+                                        state.showUnreadOnly -> UnreadEmptyState(scrollable = false)
+                                        state.showActiveOnly -> ActiveEmptyState(scrollable = false)
+                                        else -> EmptyState(
+                                            hasLoaded = state.hasLoaded,
+                                            isOffline = state.isOffline,
+                                            hasDateFilter = state.dateRange != null,
+                                            hasFilters = state.hasActiveFilters,
+                                            onNewSession = onNewSession,
+                                            onBrowse = onBrowse,
+                                            scrollable = false,
+                                        )
                                     }
-                                    state.showUnreadOnly -> UnreadEmptyState()
-                                    state.showActiveOnly -> ActiveEmptyState()
-                                    else -> EmptyState(
-                                        hasLoaded = state.hasLoaded,
-                                        isOffline = state.isOffline,
-                                        hasDateFilter = state.dateRange != null,
-                                        hasFilters = state.hasActiveFilters,
-                                        onNewSession = onNewSession,
-                                        onBrowse = onBrowse,
-                                    )
                                 }
                             }
                         }
@@ -613,6 +629,11 @@ fun SessionListScreen(
                             clockNow = viewModel::nowMillis,
                             claimClockNow = viewModel::hubNowMillis,
                             botsCollapsed = state.botsCollapsed,
+                            botsCount = if (showBotsSection) {
+                                (botListState as? BotListState.Loaded)?.let { listableBots(it.bots).size } ?: 0
+                            } else {
+                                0
+                            },
                             botsHeader = if (showBotsSection && hasVisibleBotsSection(botListState)) {
                                 {
                                     val skipAnchor = LocalSkipNextListAnchor.current
@@ -1539,8 +1560,13 @@ internal fun structureFingerprint(
     selectedSessionId: String?,
     keepUnreadSessionsVisible: Boolean,
     botsCollapsed: Boolean = false,
+    botsVisible: Boolean = false,
+    botsCount: Int = 0,
 ): String = buildString {
     append(if (botsCollapsed) "B;" else "b;")
+    append(if (botsVisible) "V" else "v")
+    append(botsCount)
+    append(';')
     append(if (pinnedCollapsed) "P;" else "p;")
     append(if (inProgressCollapsed) "I;" else "i;")
     append(if (searching) "S;" else "s;")
@@ -1685,6 +1711,8 @@ internal fun SessionRows(
     showPresenceBadge: Boolean = true,
     /** Collapsed state of the top Bots section (part of list structure for scroll anchoring). */
     botsCollapsed: Boolean = false,
+    /** Number of listable bots rendered inside [botsHeader] (part of list structure for scroll anchoring). */
+    botsCount: Int = 0,
     /** Optional top Bots section header rendered above session sections. */
     botsHeader: (@Composable () -> Unit)? = null,
     /** A fixed clock, for specimens; null = the list's own, ticked once a minute. */
@@ -1726,8 +1754,33 @@ internal fun SessionRows(
     //
     // User-initiated fold/unfold taps bypass the anchor correction so sections
     // expand naturally downward from the tapped header with zero scroll jump.
-    val structure = remember(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible, botsCollapsed) {
-        structureFingerprint(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible, botsCollapsed)
+    val botsVisible = botsHeader != null
+    val structure = remember(
+        sections,
+        pinnedCollapsed,
+        inProgressCollapsed,
+        unfolded,
+        searching,
+        previewLimit,
+        selectedSessionId,
+        keepUnreadSessionsVisible,
+        botsCollapsed,
+        botsVisible,
+        botsCount,
+    ) {
+        structureFingerprint(
+            sections,
+            pinnedCollapsed,
+            inProgressCollapsed,
+            unfolded,
+            searching,
+            previewLimit,
+            selectedSessionId,
+            keepUnreadSessionsVisible,
+            botsCollapsed = botsCollapsed,
+            botsVisible = botsVisible,
+            botsCount = botsCount,
+        )
     }
     var anchoredStructure by remember { mutableStateOf<String?>(null) }
     var pendingAnchor by remember { mutableStateOf<ListAnchorSnapshot?>(null) }
@@ -3976,11 +4029,16 @@ private fun OfflineNotice(lastRefreshedAt: Long?, onRetry: () -> Unit) {
  * would read as if the rows the query named were still there.
  */
 @Composable
-private fun SearchEmptyState(query: String, excluding: Boolean = false) {
+private fun SearchEmptyState(query: String, excluding: Boolean = false, scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4093,11 +4151,16 @@ internal fun ContentSearchIncompleteBanner(hasResults: Boolean) {
  * ones were cut. Never the metadata empty state's words.
  */
 @Composable
-internal fun ContentSearchEmptyState(contentSearch: ContentSearchState) {
+internal fun ContentSearchEmptyState(contentSearch: ContentSearchState, scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4126,11 +4189,16 @@ internal fun ContentSearchEmptyState(contentSearch: ContentSearchState) {
 
 /** Lens on but everything is read — distinct from the plain empty list. */
 @Composable
-private fun UnreadEmptyState() {
+private fun UnreadEmptyState(scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4150,11 +4218,16 @@ private fun UnreadEmptyState() {
 
 /** Lens on but nothing is active — distinct from the plain empty list. */
 @Composable
-private fun ActiveEmptyState() {
+private fun ActiveEmptyState(scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4182,13 +4255,19 @@ private fun EmptyState(
     onNewSession: (() -> Unit)? = null,
     /** Web `sessions.empty.browse`: the outline button beside it; null hides it alone. */
     onBrowse: (() -> Unit)? = null,
+    scrollable: Boolean = true,
 ) {
     // verticalScroll keeps the pull-to-refresh gesture available even though
     // there is nothing to scroll.
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

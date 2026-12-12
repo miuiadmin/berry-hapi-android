@@ -2,7 +2,6 @@ package app.hapi.companion.feature.chat
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -84,13 +83,13 @@ internal fun ThreadSidePanel(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val closeLabel = stringResource(R.string.pending_close)
+    val panelShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Box(modifier.fillMaxSize()) {
-        val scrimAlpha = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { scrimAlpha.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.2f * scrimAlpha.value))
+                .background(Color.Transparent)
                 .clickable(onClick = onClose, role = Role.Button)
                 .testTag("thread-side-panel-scrim")
                 .semantics { contentDescription = closeLabel },
@@ -105,11 +104,18 @@ internal fun ThreadSidePanel(
                     .offset { IntOffset(((sheetWidth + 1.dp).toPx() * slidIn.value).roundToInt(), 0) }
                     // The hairline's pixel is part of the sheet's width; the content is offset into what remains.
                     .width(sheetWidth + 1.dp)
-                    .shadow(24.dp, RectangleShape, clip = false)
-                    .background(tokens.bg)
+                    .shadow(
+                        elevation = 24.dp,
+                        shape = panelShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.08f),
+                        spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.16f),
+                    )
+                    .clip(panelShape)
+                    .background(tokens.bg, panelShape)
+                    .border(0.5.dp, subtleRim, panelShape)
                     .testTag(sheetTag),
             ) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(tokens.border))
                 Box(Modifier.offset(x = 1.dp).width(sheetWidth).fillMaxHeight()) {
                     Column(Modifier.fillMaxSize()) {
                         // The web's row: `flex items-center gap-2`.
@@ -129,20 +135,17 @@ internal fun ThreadSidePanel(
 }
 
 /**
- * A side panel's ✕: the web's outlined button as a 36px square with a 16px
- * glyph (web `ThreadSidePanelCloseButton`). The hairline is part of the 36.
+ * A side panel's ✕: a 36px circle with a 16px glyph (web `ThreadSidePanelCloseButton`).
  */
 @Composable
 internal fun ThreadSidePanelCloseButton(onClose: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
     val label = stringResource(R.string.pending_close)
-    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier
             .size(36.dp)
-            .clip(shape)
+            .clip(CircleShape)
             .background(tokens.bg)
-            .border(1.dp, tokens.border, shape)
             .clickable(role = Role.Button, onClick = onClose)
             .testTag("thread-side-panel-close")
             .semantics(mergeDescendants = true) { contentDescription = label; role = Role.Button },

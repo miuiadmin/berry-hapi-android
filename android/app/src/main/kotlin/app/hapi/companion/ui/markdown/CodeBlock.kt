@@ -658,6 +658,7 @@ fun CodeBlock(
                     } else {
                         stringResource(R.string.code_truncated)
                     }
+                    val onTranscriptExpand = app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand.current
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -668,6 +669,7 @@ fun CodeBlock(
                                 if (showActions) {
                                     Modifier.clickable {
                                         performCodeTickHaptic(view)
+                                        onTranscriptExpand?.invoke()
                                         userExpanded = true
                                     }
                                 } else {

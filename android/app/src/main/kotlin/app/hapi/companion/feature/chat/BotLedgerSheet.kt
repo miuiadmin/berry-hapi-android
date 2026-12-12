@@ -719,7 +719,7 @@ private fun EditBotPurposeDialog(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val scope = rememberCoroutineScope()
-    var draft by rememberSaveable(initialPurpose) { mutableStateOf(initialPurpose) }
+    var draft by remember(initialPurpose) { mutableStateOf(initialPurpose) }
     var submitting by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val saveFailFallback = stringResource(R.string.berry_bot_purpose_save_failed)

@@ -153,7 +153,7 @@ internal fun TerminalInputArea(
     var inputMode by rememberSaveable(initialInputMode) { mutableStateOf(initialInputMode) }
     var drawerExpanded by rememberSaveable(initialDrawerExpanded) { mutableStateOf(initialDrawerExpanded) }
     var directPage by rememberSaveable { mutableStateOf(DIRECT_KEY_PAGE_IDS.first()) }
-    var commandDraft by rememberSaveable { mutableStateOf("") }
+    var commandDraft by remember { mutableStateOf("") }
     var manualPasteOpen by rememberSaveable { mutableStateOf(false) }
 
     // Sticky Ctrl/Alt (screen-local; a disconnect, rotation, or mode switch clears them).
@@ -742,7 +742,7 @@ private fun TerminalExpandedDrawer(
  */
 @Composable
 internal fun TerminalManualPasteDialog(onDismiss: () -> Unit, onPaste: (String) -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
     HapiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.terminal_paste_fallback_title)) },

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.ui.components.ZoomableImage
@@ -462,6 +463,7 @@ internal fun MermaidDiagramView(
                                 }
                             }.getOrElse { error ->
                                 runCatching { Log.e("MermaidDiagram", "Failed to create MermaidWebView", error) }
+                                CrashLogStore.recordNonFatal("MermaidDiagram", error)
                                 Handler(Looper.getMainLooper()).post { webViewDegraded = true }
                                 View(context)
                             }

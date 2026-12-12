@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.ui.components.DownloadGlyph
@@ -88,6 +89,7 @@ import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.LocalHapiToasts
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.WebDialogScrim
 import app.hapi.companion.ui.components.DiffTextSize
 import app.hapi.companion.ui.components.VirtualizedDiffList
 import app.hapi.companion.ui.components.ZoomableImage
@@ -723,6 +725,7 @@ internal fun HtmlFilePreview(
             onDismissRequest = close,
             properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
         ) {
+            WebDialogScrim()
             Surface(Modifier.fillMaxSize().testTag("file-html-${target.name.lowercase()}")) {
                 if (target == HtmlPresentation.Window) {
                     Scaffold(
@@ -944,6 +947,7 @@ private fun HtmlPreviewWebView(html: String, modifier: Modifier = Modifier) {
                     }
                 }.getOrElse { error ->
                     runCatching { Log.e("FileViewerScreen", "Failed to create HtmlPreviewWebView", error) }
+                    CrashLogStore.recordNonFatal("FileViewerScreen.HtmlPreviewWebView", error)
                     Handler(Looper.getMainLooper()).post { degraded = true }
                     View(ctx)
                 }

@@ -39,13 +39,22 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -58,6 +67,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -174,6 +184,9 @@ sealed interface HapiMenuAnchor {
     data class Point(val x: Int, val y: Int, val startAligned: Boolean = false) : HapiMenuAnchor
 }
 
+/** Transparent outer shadow safety frame around [HapiMenuSurface] inside [HapiMenuPopup]. */
+private val MenuPopupShadowPad: Dp = 22.dp
+
 /**
  * `useAnchoredMenu`: [gap] under the anchor (above it when there is no room
  * below), centered on it, never closer than [margin] to an edge of the window.
@@ -182,6 +195,7 @@ internal class HapiMenuPositionProvider(
     private val anchor: HapiMenuAnchor,
     private val gap: Int,
     private val margin: Int,
+    private val shadowPad: Int = 0,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -189,6 +203,8 @@ internal class HapiMenuPositionProvider(
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
     ): IntOffset {
+        val visibleWidth = (popupContentSize.width - shadowPad * 2).coerceAtLeast(0)
+        val visibleHeight = (popupContentSize.height - shadowPad * 2).coerceAtLeast(0)
         val (anchorX, anchorY) = when (anchor) {
             HapiMenuAnchor.Here -> anchorBounds.center.x to anchorBounds.bottom
             is HapiMenuAnchor.Point -> anchor.x to anchor.y
@@ -196,13 +212,12 @@ internal class HapiMenuPositionProvider(
         val startAligned = anchor is HapiMenuAnchor.Point && anchor.startAligned
         val spaceBelow = windowSize.height - anchorY
         val spaceAbove = anchorY
-        val openAbove = spaceBelow < popupContentSize.height + gap && spaceAbove > spaceBelow
-        val top = if (openAbove) anchorY - popupContentSize.height - gap else anchorY + gap
-        return IntOffset(
-            x = (if (startAligned) anchorX else anchorX - popupContentSize.width / 2)
-                .coerceIn(margin, max(margin, windowSize.width - popupContentSize.width - margin)),
-            y = top.coerceIn(margin, max(margin, windowSize.height - popupContentSize.height - margin)),
-        )
+        val openAbove = spaceBelow < visibleHeight + gap && spaceAbove > spaceBelow
+        val top = if (openAbove) anchorY - visibleHeight - gap else anchorY + gap
+        val visibleX = (if (startAligned) anchorX else anchorX - visibleWidth / 2)
+            .coerceIn(margin, max(margin, windowSize.width - visibleWidth - margin))
+        val visibleY = top.coerceIn(margin, max(margin, windowSize.height - visibleHeight - margin))
+        return IntOffset(x = visibleX - shadowPad, y = visibleY - shadowPad)
     }
 }
 
@@ -212,11 +227,17 @@ internal class HapiMenuPositionProvider(
  * action menu, and never closer than 8px to an edge of the screen, whatever
  * the gap.
  */
-internal fun menuPositionProvider(kind: HapiMenuKind, anchor: HapiMenuAnchor, density: Density): PopupPositionProvider =
+internal fun menuPositionProvider(
+    kind: HapiMenuKind,
+    anchor: HapiMenuAnchor,
+    density: Density,
+    shadowPad: Int = 0,
+): PopupPositionProvider =
     HapiMenuPositionProvider(
         anchor,
         gap = with(density) { (if (kind == HapiMenuKind.Actions) 8.dp else 4.dp).roundToPx() },
         margin = with(density) { 8.dp.roundToPx() },
+        shadowPad = shadowPad,
     )
 
 /**
@@ -230,11 +251,14 @@ val LocalPopupWindowOffset: ProvidableCompositionLocal<IntOffset?> = composition
 /** A provider that also tells where it put the popup and whether it opened above its anchor. */
 private class RecordingPositionProvider(
     private val delegate: PopupPositionProvider,
+    private val shadowPad: Int = 0,
     private val onPlaced: (IntOffset, Boolean) -> Unit,
 ) : PopupPositionProvider {
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset =
         delegate.calculatePosition(anchorBounds, windowSize, layoutDirection, popupContentSize).also { pos ->
-            onPlaced(pos, pos.y + popupContentSize.height <= anchorBounds.top)
+            val visiblePos = IntOffset(pos.x + shadowPad, pos.y + shadowPad)
+            val visibleHeight = (popupContentSize.height - shadowPad * 2).coerceAtLeast(0)
+            onPlaced(visiblePos, visiblePos.y + visibleHeight <= anchorBounds.top)
         }
 }
 
@@ -258,31 +282,37 @@ private fun HapiMenuPopup(
     val windowOffset = remember { mutableStateOf<IntOffset?>(null) }
     val openedAbove = remember { mutableStateOf(false) }
     val density = LocalDensity.current
-    val provider = remember(kind, anchor, density) {
-        RecordingPositionProvider(menuPositionProvider(kind, anchor, density)) { pos, above ->
+    val shadowPadPx = with(density) { MenuPopupShadowPad.roundToPx() }
+    val provider = remember(kind, anchor, density, shadowPadPx) {
+        RecordingPositionProvider(
+            delegate = menuPositionProvider(kind, anchor, density, shadowPad = shadowPadPx),
+            shadowPad = shadowPadPx,
+        ) { pos, above ->
             windowOffset.value = pos
             openedAbove.value = above
         }
     }
     Popup(
         onDismissRequest = onDismissRequest,
-        properties = PopupProperties(focusable = true, excludeFromSystemGesture = true),
+        properties = PopupProperties(focusable = true, excludeFromSystemGesture = true, clippingEnabled = false),
         popupPositionProvider = provider,
     ) {
         CompositionLocalProvider(LocalPopupWindowOffset provides windowOffset.value) {
             // iOS-style spring scale from the anchor edge; no opacity fade.
             val scale = rememberIosPopupScale(initialScale = 0.92f)
             val pivotY = if (openedAbove.value) 1f else 0f
-            Box(Modifier.widthIn(max = maxWidth).width(IntrinsicSize.Max)) {
-                HapiMenuSurface(
-                    kind,
-                    modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        transformOrigin = TransformOrigin(0.5f, pivotY)
-                    },
-                ) {
-                    Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState(0)), content = content)
+            Box(Modifier.padding(MenuPopupShadowPad)) {
+                Box(Modifier.widthIn(max = maxWidth).width(IntrinsicSize.Max)) {
+                    HapiMenuSurface(
+                        kind,
+                        modifier.graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = TransformOrigin(0.5f, pivotY)
+                        },
+                    ) {
+                        Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState(0)), content = content)
+                    }
                 }
             }
         }
@@ -401,20 +431,85 @@ fun HapiMenuItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(HapiMenuDefaults.ItemSpacing),
     ) {
-        if (checked != null || leadingIcon != null) {
+        if (checked != null) {
             Box(Modifier.size(HapiMenuDefaults.ItemSlot), contentAlignment = Alignment.Center) {
-                when {
-                    checked == true -> Icon(
+                when (checked) {
+                    true -> Icon(
                         imageVector = HapiIcons.Check,
                         contentDescription = null,
                         tint = color,
                         modifier = Modifier.size(16.dp),
                     )
                     // A row that is not the chosen one keeps the slot empty.
-                    checked == false -> Unit
-                    else -> CompositionLocalProvider(LocalContentColor provides hint) { leadingIcon?.invoke() }
+                    false -> Unit
                 }
             }
+        } else if (leadingIcon != null) {
+            val slotSize = HapiMenuDefaults.ItemSlot
+            val chipSize = 30.dp
+            val chipCorner = 9.dp
+            val chipBg = tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+            val hasIconContent = remember { booleanArrayOf(false) }
+            Layout(
+                content = {
+                    CompositionLocalProvider(LocalContentColor provides hint) {
+                        leadingIcon()
+                    }
+                },
+                modifier = Modifier.drawBehind {
+                    if (hasIconContent[0]) {
+                        val radius = chipCorner.toPx()
+                        drawRoundRect(
+                            color = chipBg,
+                            cornerRadius = CornerRadius(radius, radius),
+                        )
+                    }
+                },
+                measurePolicy = remember(slotSize, chipSize) {
+                    object : MeasurePolicy {
+                        override fun MeasureScope.measure(
+                            measurables: List<Measurable>,
+                            constraints: Constraints,
+                        ): MeasureResult {
+                            val hasContent = measurables.isNotEmpty()
+                            hasIconContent[0] = hasContent
+                            if (!hasContent) {
+                                val slotPx = slotSize.roundToPx()
+                                return layout(slotPx, slotPx) {}
+                            }
+                            val chipPx = chipSize.roundToPx()
+                            val iconMaxPx = slotSize.roundToPx()
+                            val childConstraints = Constraints(maxWidth = iconMaxPx, maxHeight = iconMaxPx)
+                            val placeables = measurables.map { it.measure(childConstraints) }
+                            return layout(chipPx, chipPx) {
+                                placeables.forEach { placeable ->
+                                    placeable.placeRelative((chipPx - placeable.width) / 2, (chipPx - placeable.height) / 2)
+                                }
+                            }
+                        }
+
+                        override fun IntrinsicMeasureScope.minIntrinsicWidth(
+                            measurables: List<IntrinsicMeasurable>,
+                            height: Int,
+                        ): Int = (if (measurables.isEmpty()) slotSize else chipSize).roundToPx()
+
+                        override fun IntrinsicMeasureScope.maxIntrinsicWidth(
+                            measurables: List<IntrinsicMeasurable>,
+                            height: Int,
+                        ): Int = (if (measurables.isEmpty()) slotSize else chipSize).roundToPx()
+
+                        override fun IntrinsicMeasureScope.minIntrinsicHeight(
+                            measurables: List<IntrinsicMeasurable>,
+                            width: Int,
+                        ): Int = (if (measurables.isEmpty()) slotSize else chipSize).roundToPx()
+
+                        override fun IntrinsicMeasureScope.maxIntrinsicHeight(
+                            measurables: List<IntrinsicMeasurable>,
+                            width: Int,
+                        ): Int = (if (measurables.isEmpty()) slotSize else chipSize).roundToPx()
+                    }
+                },
+            )
         }
         Box(Modifier.weight(1f, fill = false)) {
             CompositionLocalProvider(
@@ -477,7 +572,11 @@ fun HapiMenuDetailItem(
         Column(Modifier.weight(1f)) {
             CompositionLocalProvider(
                 LocalContentColor provides tokens.fg,
-                LocalTextStyle provides MaterialTheme.typography.bodyMedium,
+                LocalTextStyle provides MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
             ) {
                 Box(Modifier) { label() }
             }
@@ -539,7 +638,11 @@ fun HapiMenuDateRow(
             Box(Modifier) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
                     color = if (checked) tokens.link else tokens.fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

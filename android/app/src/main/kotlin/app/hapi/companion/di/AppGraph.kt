@@ -6,6 +6,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.BuildConfig
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.fcm.AppBadgeNotifier
 import app.hapi.companion.fcm.RegisterDeviceWorker
 import app.hapi.companion.feature.directorybrowser.DataStoreDirectoryBrowserPrefs
@@ -142,6 +143,7 @@ class AppGraph(context: Context) {
 
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         runCatching { Log.w("AppGraph", "Uncaught coroutine failure", throwable) }
+        CrashLogStore.recordNonFatal("AppGraph", throwable)
     }
 
     /** App-lifetime scope; nothing here is ever torn down before the process. */

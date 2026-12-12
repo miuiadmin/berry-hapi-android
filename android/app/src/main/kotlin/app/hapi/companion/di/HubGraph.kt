@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.RecentSkills
@@ -129,6 +130,7 @@ class HubGraph(
 
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         runCatching { Log.w("HubGraph", "Uncaught coroutine failure", throwable) }
+        CrashLogStore.recordNonFatal("HubGraph", throwable)
     }
 
     /** Child of nothing on purpose: cancelled explicitly in [close]. */

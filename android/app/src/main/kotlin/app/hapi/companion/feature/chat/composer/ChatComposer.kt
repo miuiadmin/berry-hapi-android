@@ -120,6 +120,7 @@ import app.hapi.companion.ui.components.HapiActionMenuGap
 import app.hapi.companion.ui.components.HapiActionMenuHeading
 import app.hapi.companion.ui.components.HapiActionMenuItem
 import app.hapi.companion.ui.components.HapiActionMenuRow
+import app.hapi.companion.ui.components.WebDialogScrim
 import app.hapi.companion.ui.components.ZoomableImage
 import app.hapi.companion.ui.components.ZoomableImageContent
 import app.hapi.companion.ui.components.ZoomableImageViewerDialog
@@ -1008,6 +1009,7 @@ internal fun ChatComposer(
                 decorFitsSystemWindows = false,
             ),
         ) {
+            WebDialogScrim()
             var backProgress by remember { mutableFloatStateOf(0f) }
             val reducedMotion = rememberReducedMotion()
             if (LocalOnBackPressedDispatcherOwner.current != null) {
@@ -1807,23 +1809,30 @@ private fun ScratchlistModeHint(modifier: Modifier = Modifier) {
 
 // -------------------------------------------------------- slash dropdown --
 
-private val PopupShape = RoundedCornerShape(16.dp)
+private val PopupCornerRadius = 22.dp
+private val PopupShape = RoundedCornerShape(PopupCornerRadius)
 
-/** Suggestion popup chrome (iOS: composer surface, 16pt corners, soft shadow). */
+/** Suggestion popup chrome (Qoder floating surface: dialogBg, 22dp corners, subtle rim, soft diffuse shadow). */
 @Composable
 private fun SuggestionPopup(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val fill = MaterialTheme.hapi.composerSurface
+    val tokens = MaterialTheme.hapiTokens
+    val fill = tokens.dialogBg
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Surface(
         color = fill,
         shape = PopupShape,
-        border = BorderStroke(0.5.dp, MaterialTheme.hapi.divider),
-        // iOS popup: black 6%, 6pt blur, 2pt down.
+        border = BorderStroke(0.5.dp, subtleRim),
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (MaterialTheme.hapi.isDark) Modifier
-                else Modifier.drawWithCache { softShadow(fill, 16.dp, Color.Black.copy(alpha = 0.06f), blur = 6.dp) },
-            ),
+            .drawWithCache {
+                softShadow(
+                    fill = fill,
+                    cornerRadius = PopupCornerRadius,
+                    shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.32f else 0.08f),
+                    blur = 14.dp,
+                    offsetY = 4.dp,
+                )
+            },
         content = content,
     )
 }

@@ -412,6 +412,7 @@ private val PendingPopoverWidth = 288.dp
 /** A popover's distance from a window edge, and from its trigger (web `collisionPadding={8}` / `sideOffset={6}`). */
 private val PopoverMargin = 8.dp
 private val PopoverGap = 6.dp
+private val PopoverShadowInset = 16.dp
 
 private val PulseEasing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)
 
@@ -720,17 +721,27 @@ internal fun PendingRequestsPopover(
     val containerSize = LocalWindowInfo.current.containerSize
     val windowWidth = with(density) { containerSize.width.toDp() }
     val provider = remember(density) {
+        val margin = with(density) { PopoverMargin.roundToPx() }
+        val gap = with(density) { PopoverGap.roundToPx() }
+        val inset = with(density) { PopoverShadowInset.roundToPx() }
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
                 windowSize: IntSize,
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
-            ): IntOffset = quotaPopoverPosition(
-                anchorBounds, windowSize, popupContentSize,
-                margin = with(density) { PopoverMargin.roundToPx() },
-                gap = with(density) { PopoverGap.roundToPx() },
-            )
+            ): IntOffset {
+                val bodySize = IntSize(
+                    width = (popupContentSize.width - inset * 2).coerceAtLeast(0),
+                    height = (popupContentSize.height - inset * 2).coerceAtLeast(0),
+                )
+                val bodyPos = quotaPopoverPosition(
+                    anchorBounds, windowSize, bodySize,
+                    margin = margin,
+                    gap = gap,
+                )
+                return IntOffset(bodyPos.x - inset, bodyPos.y - inset)
+            }
         }
     }
     Popup(
@@ -738,15 +749,17 @@ internal fun PendingRequestsPopover(
         properties = PopupProperties(focusable = true, excludeFromSystemGesture = true),
         popupPositionProvider = provider,
     ) {
-        PendingRequestsPopoverBody(
-            targets = targets,
-            onPick = onPick,
-            modifier = Modifier.width(minOf(PendingPopoverWidth, windowWidth - PopoverMargin * 2)),
-        )
+        Box(Modifier.padding(PopoverShadowInset)) {
+            PendingRequestsPopoverBody(
+                targets = targets,
+                onPick = onPick,
+                modifier = Modifier.width(minOf(PendingPopoverWidth, (windowWidth - PopoverShadowInset * 2).coerceAtLeast(0.dp))),
+            )
+        }
     }
 }
 
-/** The list's box (`rounded-md border bg p-1 shadow-lg`) and its rows; on its own, which is how it is measured. */
+/** The list's box (Qoder 24dp floating surface) and its rows; on its own, which is how it is measured. */
 @Composable
 internal fun PendingRequestsPopoverBody(
     targets: List<PendingRequestTarget>,
@@ -755,14 +768,21 @@ internal fun PendingRequestsPopoverBody(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val hint = MaterialTheme.hapi.hint
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(24.dp)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Column(
         modifier = modifier
-            .shadow(8.dp, shape, clip = false)
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .clip(shape)
-            .background(tokens.bg, shape)
-            .border(1.dp, tokens.border, shape)
-            .padding(4.dp)
+            .background(tokens.dialogBg, shape)
+            .border(0.5.dp, subtleRim, shape)
+            .padding(8.dp)
             .testTag("chat-composer-pending-popover"),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -778,9 +798,9 @@ internal fun PendingRequestsPopoverBody(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(role = Role.Button) { onPick(target.id) }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
                     .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(label, target.detail, more).joinToString(" ") }
                     .testTag("chat-composer-pending-row"),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -840,15 +860,23 @@ internal fun ContextDetailsPopover(
     val provider = remember(density) {
         val margin = with(density) { PopoverMargin.roundToPx() }
         val gap = with(density) { PopoverGap.roundToPx() }
+        val inset = with(density) { PopoverShadowInset.roundToPx() }
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
                 windowSize: IntSize,
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
-            ): IntOffset = quotaPopoverPosition(
-                anchorBounds, windowSize, popupContentSize, margin = margin, gap = gap,
-            )
+            ): IntOffset {
+                val bodySize = IntSize(
+                    width = (popupContentSize.width - inset * 2).coerceAtLeast(0),
+                    height = (popupContentSize.height - inset * 2).coerceAtLeast(0),
+                )
+                val bodyPos = quotaPopoverPosition(
+                    anchorBounds, windowSize, bodySize, margin = margin, gap = gap,
+                )
+                return IntOffset(bodyPos.x - inset, bodyPos.y - inset)
+            }
         }
     }
     Popup(
@@ -856,22 +884,31 @@ internal fun ContextDetailsPopover(
         properties = PopupProperties(focusable = true, excludeFromSystemGesture = true),
         popupPositionProvider = provider,
     ) {
-        ContextDetailsPopoverBody(details)
+        Box(Modifier.padding(PopoverShadowInset)) {
+            ContextDetailsPopoverBody(details)
+        }
     }
 }
 
-/** The readout's box (`rounded-md border bg px-3 py-2 shadow-lg`) and its three lines; on its own, which is how it is measured. */
+/** The readout's box (Qoder 24dp floating surface) and its three lines; on its own, which is how it is measured. */
 @Composable
 internal fun ContextDetailsPopoverBody(details: ContextUsageDetails) {
     val tokens = MaterialTheme.hapiTokens
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(24.dp)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Column(
         modifier = Modifier
-            .shadow(8.dp, shape, clip = false)
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .clip(shape)
-            .background(tokens.bg, shape)
-            .border(1.dp, tokens.border, shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(tokens.dialogBg, shape)
+            .border(0.5.dp, subtleRim, shape)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("chat-composer-context-popover"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

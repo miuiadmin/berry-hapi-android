@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.Text
 import app.hapi.companion.ui.theme.hapi
@@ -371,6 +372,7 @@ internal fun KaTeXMathBlock(
                     }
                 }.getOrElse { error ->
                     runCatching { Log.e("MathWebView", "Failed to create MathWebView", error) }
+                    CrashLogStore.recordNonFatal("MathWebView", error)
                     Handler(Looper.getMainLooper()).post { degradedToSource = true }
                     View(context)
                 }

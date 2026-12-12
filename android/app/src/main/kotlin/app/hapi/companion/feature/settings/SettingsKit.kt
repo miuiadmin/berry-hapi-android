@@ -955,6 +955,6 @@ internal fun Modifier.settingsRovingOption(
         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
         val target = settingsRovingMove(index, count, event.key, onPick) ?: return@onKeyEvent false
         // The focus goes where the selection went, so the next key lands there.
-        focusRequesters[target].requestFocus()
+        focusRequesters.getOrNull(target)?.let { runCatching { it.requestFocus() } }
         true
     }

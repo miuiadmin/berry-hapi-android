@@ -499,8 +499,12 @@ private fun InlineDiff(rows: List<DiffLine>) {
             shown.forEach { line -> DiffRow(line) }
         }
         if (pageEnd < rows.size) {
+            val onTranscriptExpand = LocalOnTranscriptCardExpand.current
             TextButton(
-                onClick = { pages += 1 },
+                onClick = {
+                    onTranscriptExpand?.invoke()
+                    pages += 1
+                },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("tool-diff-more"),
             ) {
                 Text(stringResource(R.string.chat_diff_more_lines, rows.size - pageEnd), style = MaterialTheme.typography.labelSmall)

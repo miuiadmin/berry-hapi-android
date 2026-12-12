@@ -111,6 +111,7 @@ import app.hapi.protocol.chat.visibleBlockRole
 import app.hapi.protocol.wire.SessionReadState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -195,7 +196,8 @@ internal fun computePrependAnchorCorrection(
     newRowKeys: List<String>,
 ): PrependAnchorCorrection? {
     if (firstVisibleItemIndex != 0 || anchor == null) return null
-    val newRowIndex = newRowKeys.indexOf(anchor.key)
+    val newRowIndex = newRowKeys.indexOf(anchor.key).takeIf { it >= 0 }
+        ?: newRowKeys.indexOf("tool-group:${anchor.key}")
     if (newRowIndex < 0 || newRowIndex <= anchor.rowIndex) return null
     return PrependAnchorCorrection(
         listIndex = newRowIndex + 1,
@@ -788,27 +790,34 @@ internal fun ChatTranscript(
             // loops fetchOlder(). Restore the topmost real content row to its
             // exact pre-prepend position before reporting viewport or layout.
             if (lastVersion >= 0 && report.version > lastAnchoredVersion) {
-                lastAnchoredVersion = report.version
-                val correction = if (!followsTail && currentTargetId == null) {
-                    computePrependAnchorCorrection(
+                val effectiveFollowsTail = followsTail && !(report.scrolling && !report.ownScroll && !report.atBottom)
+                if (!effectiveFollowsTail && currentTargetId == null) {
+                    lastAnchoredVersion = report.version
+                    val correction = computePrependAnchorCorrection(
                         firstVisibleItemIndex = report.firstVisibleIndex,
                         anchor = lastContentAnchor,
                         newRowKeys = report.rowKeys,
                     )
-                } else {
-                    null
-                }
-                if (correction != null) {
-                    correctingAnchor = true
-                    try {
-                        listState.scrollToItem(correction.listIndex, correction.scrollOffset)
-                        if (correction.backwardAdjustPx > 0) {
-                            listState.scrollBy(-correction.backwardAdjustPx.toFloat())
+                    if (correction != null) {
+                        correctingAnchor = true
+                        try {
+                            // requestScrollToItem is non-suspending so an active UserInput
+                            // drag/fling cannot throw CancellationException and kill this collector.
+                            listState.requestScrollToItem(correction.listIndex, correction.scrollOffset)
+                            if (correction.backwardAdjustPx > 0 && !listState.isScrollInProgress) {
+                                try {
+                                    listState.scrollBy(-correction.backwardAdjustPx.toFloat())
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw cancelled
+                                }
+                            }
+                        } finally {
+                            correctingAnchor = false
                         }
-                    } finally {
-                        correctingAnchor = false
+                        return@collect
                     }
-                    return@collect
+                } else if (effectiveFollowsTail) {
+                    lastAnchoredVersion = report.version
                 }
             } else if (lastAnchoredVersion < 0) {
                 lastAnchoredVersion = report.version
@@ -853,7 +862,9 @@ internal fun ChatTranscript(
             }
             previousIDs = report.ids
             previousVisibleHeight = report.visibleHeight
-            lastContentAnchor = report.firstContentAnchor
+            if (report.firstContentAnchor != null) {
+                lastContentAnchor = report.firstContentAnchor
+            }
         }
     }
 

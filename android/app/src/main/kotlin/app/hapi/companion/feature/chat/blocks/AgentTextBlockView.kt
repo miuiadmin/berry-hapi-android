@@ -637,7 +637,7 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
                             }
                             .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
                     ) {
-                        val showLoading = block.text.isBlank() || pendingFull
+                        val showLoading = pendingFull
                         if (showLoading) {
                             val turn = rememberSpinnerTurns(label = "reasoning-loading")
                             Row(

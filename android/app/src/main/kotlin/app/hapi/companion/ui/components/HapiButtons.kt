@@ -58,7 +58,7 @@ fun HapiButton(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(14.dp)
     val reducedMotion = rememberReducedMotion()
     val haptics = rememberHapiHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -87,7 +87,7 @@ fun HapiButton(
                     HapiButtonVariant.Outline -> it
                 }
             }
-            .let { if (variant == HapiButtonVariant.Outline) it.border(1.dp, tokens.border, shape) else it }
+            .let { if (variant == HapiButtonVariant.Outline) it.border(0.8.dp, tokens.border.copy(alpha = 0.75f), shape) else it }
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,

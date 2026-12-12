@@ -2279,6 +2279,7 @@ private suspend fun AppGraph.runShareAction(action: suspend () -> Unit) {
 private fun holderExceptionHandler(tag: String) = CoroutineExceptionHandler { _, t ->
     if (t !is CancellationException) {
         runCatching { Log.e("HapiNav", "Unhandled coroutine error in $tag", t) }
+        CrashLogStore.recordNonFatal("HapiNav.$tag", t)
     }
 }
 
@@ -2592,7 +2593,10 @@ internal fun NavHostController.navigateHubChat(
         ?.bindChatSourceHub(hubUrl)
 }
 
-private fun NavBackStackEntry.chatSourceHub(): String? = savedStateHandle.get<String>(CHAT_SOURCE_HUB)
+private fun NavBackStackEntry.chatSourceHub(): String? {
+    if (!isViewModelOwnerAlive()) return null
+    return savedStateHandle.get<String>(CHAT_SOURCE_HUB)
+}
 
 private fun NavBackStackEntry.bindChatSourceHub(hubUrl: String) {
     if (!isViewModelOwnerAlive()) return
