@@ -1,6 +1,7 @@
 package app.hapi.companion.ui.markdown
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -39,10 +40,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
@@ -50,9 +54,11 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
@@ -76,13 +82,14 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import app.hapi.companion.feature.chat.ChatMedia
+import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.ZoomableImageViewerDialog
 import app.hapi.companion.feature.chat.LocalChatMedia
-import app.hapi.companion.ui.components.HapiSquareCheckGlyph
-import app.hapi.companion.ui.components.HapiSquareGlyph
 import app.hapi.companion.ui.theme.HapiExtendedColors
+import app.hapi.companion.ui.theme.HapiPalette
 import app.hapi.companion.ui.theme.LocalHapiTypeStyles
 import app.hapi.companion.ui.theme.hapi
+import java.util.Locale
 import coil.imageLoader
 import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.HrefPolicy
@@ -326,9 +333,18 @@ fun Markdown(text: String, modifier: Modifier = Modifier, preserveSoftBreaks: Bo
     }
 }
 
+/** Supported GFM alert/callout categories (`> [!NOTE]`, etc.). */
+internal enum class MarkdownCalloutKind {
+    NOTE,
+    TIP,
+    IMPORTANT,
+    WARNING,
+    CAUTION,
+}
+
 /**
- * Parsed AST plus the task-list markers stripped out of it (identity-keyed),
- * and the document-order ordinal of every image node.
+ * Parsed AST plus the task-list markers and GFM alert markers stripped out of
+ * it (identity-keyed), and the document-order ordinal of every image node.
  *
  * The ordinal is assigned here, once per parse, rather than by each text run's
  * own counter: a placeholder id is the handle an image gallery taps through
@@ -347,29 +363,29 @@ internal class ParsedMarkdown(
      * waiting on its closer; [mermaidFenceSuppressed] decides whether it must.
      */
     val trailingMermaidFence: Node? = null,
+    /** Identity-keyed GFM alert category for blockquotes whose first line carries `[!KIND]`. */
+    val callouts: Map<Node, MarkdownCalloutKind> = emptyMap(),
 )
 
-private val TASK_MARKER = Regex("""^\[([ xX])\]\s+""")
+private val TASK_MARKER = Regex("""^\[([ xX])\](?:\s+|$)""")
+private val CALLOUT_MARKER = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+|$)""", RegexOption.IGNORE_CASE)
 
 /**
- * Parse + normalize GFM task-list items (`- [x] done`): the textual marker is
- * removed from the first text node and remembered per list item, so the walker
- * can draw a checkbox prefix (the task extension jar is not needed for this).
+ * Parse + normalize GFM task-list items (`- [x] done`) and GFM alert callouts
+ * (`> [!NOTE]`): the textual markers are stripped from the first text node and
+ * remembered per AST node so the walker draws native checkboxes and semantic
+ * callout cards cleanly.
  */
 internal fun prepareDocument(text: String): ParsedMarkdown {
     val document = MarkdownTransforms.parse(text)
     val markers = HashMap<Node, Boolean>()
+    val callouts = HashMap<Node, MarkdownCalloutKind>()
     var node: Node? = document
     val stack = ArrayDeque<Node>()
     while (node != null) {
-        if (node is ListItem) {
-            val firstText = (node.firstChild as? Paragraph)?.firstChild as? MdText
-            val literal = firstText?.literal
-            val match = literal?.let { TASK_MARKER.find(it) }
-            if (firstText != null && match != null) {
-                markers[node] = match.groupValues[1] != " "
-                firstText.literal = literal.removeRange(match.range)
-            }
+        when (node) {
+            is ListItem -> extractTaskMarker(node)?.let { markers[node] = it }
+            is BlockQuote -> extractCalloutKind(node)?.let { callouts[node] = it }
         }
         var child = node.firstChild
         while (child != null) {
@@ -378,7 +394,70 @@ internal fun prepareDocument(text: String): ParsedMarkdown {
         }
         node = stack.removeLastOrNull()
     }
-    return ParsedMarkdown(document, markers, imageOrdinals(document), trailingMermaidFence(document))
+    return ParsedMarkdown(document, markers, imageOrdinals(document), trailingMermaidFence(document), callouts)
+}
+
+/** Strips a leading `[x]` / `[ ]` prefix from [item]'s opening paragraph, returning checked state or null. */
+private fun extractTaskMarker(item: ListItem): Boolean? {
+    val firstParagraph = item.firstChild as? Paragraph ?: return null
+    val firstText = firstParagraph.firstChild as? MdText ?: return null
+    val literal = firstText.literal ?: return null
+    val match = TASK_MARKER.find(literal) ?: return null
+    val checked = match.groupValues[1] != " "
+    val remaining = literal.removeRange(match.range)
+    if (remaining.isEmpty()) {
+        firstText.unlink()
+    } else {
+        firstText.literal = remaining
+    }
+    return checked
+}
+
+/**
+ * Recognizes a GFM alert header (`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` /
+ * `[!WARNING]` / `[!CAUTION]`) at the start of [quote]'s first paragraph,
+ * stripping the marker (and any immediately following line break) from the AST.
+ */
+private fun extractCalloutKind(quote: BlockQuote): MarkdownCalloutKind? {
+    val firstParagraph = quote.firstChild as? Paragraph ?: return null
+    val leadingTexts = mutableListOf<MdText>()
+    var cursor: Node? = firstParagraph.firstChild
+    while (cursor is MdText) {
+        leadingTexts += cursor
+        cursor = cursor.next
+    }
+    if (leadingTexts.isEmpty()) return null
+    val combined = leadingTexts.joinToString("") { it.literal.orEmpty() }
+    val match = CALLOUT_MARKER.find(combined) ?: return null
+    val kind = runCatching {
+        MarkdownCalloutKind.valueOf(match.groupValues[1].uppercase(Locale.ROOT))
+    }.getOrNull() ?: return null
+
+    var toRemove = match.range.last + 1
+    var lastTouched: Node? = null
+    for (textNode in leadingTexts) {
+        if (toRemove <= 0) break
+        val literal = textNode.literal.orEmpty()
+        if (toRemove >= literal.length) {
+            toRemove -= literal.length
+            lastTouched = textNode.next
+            textNode.unlink()
+        } else {
+            textNode.literal = literal.substring(toRemove)
+            toRemove = 0
+            lastTouched = textNode
+        }
+    }
+    // Drop a lone break right after `[!NOTE]\n` so the callout body starts flush.
+    if (firstParagraph.firstChild is SoftLineBreak || firstParagraph.firstChild is HardLineBreak) {
+        firstParagraph.firstChild.unlink()
+    } else if (lastTouched is SoftLineBreak || lastTouched is HardLineBreak) {
+        if (lastTouched.previous == null) lastTouched.unlink()
+    }
+    if (firstParagraph.firstChild == null) {
+        firstParagraph.unlink()
+    }
+    return kind
 }
 
 /**
@@ -557,7 +636,7 @@ internal class HeadingMetrics(
 
 internal fun headingMetrics(level: Int): HeadingMetrics = when (level.coerceIn(1, 6)) {
     1 -> HeadingMetrics(1.4f, 1f, FontWeight.SemiBold, (-0.02).em, 24.dp, 8.dp)
-    2 -> HeadingMetrics(1.2f, 0.93f, FontWeight.SemiBold, (-0.015).em, 20.dp, 6.dp)
+    2 -> HeadingMetrics(1.2f, 0.93f, FontWeight.SemiBold, (-0.02).em, 20.dp, 6.dp)
     3 -> HeadingMetrics(1.1f, 0.857f, FontWeight.SemiBold, (-0.005).em, 18.dp, 5.dp)
     4 -> HeadingMetrics(1f, 0.786f, FontWeight.SemiBold, 0.sp, 16.dp, 4.dp)
     5 -> HeadingMetrics(0.933f, 0.714f, FontWeight.SemiBold, 0.sp, 14.dp, 3.dp)
@@ -582,16 +661,38 @@ private fun MarkdownBlock(
     when (node) {
         is Paragraph -> MarkdownInlineText(node, parsed, preserveSoftBreaks = preserveSoftBreaks)
         // Web `markdown-text.tsx` renders h1–h6 as real `<h1>`–`<h6>` elements,
-        // so a reader is told a section starts here. Only the role is added:
-        // the type stays the one `headingStyle` already picked, and the block
-        // stays its own node — nothing is merged into the paragraphs around it.
-        is Heading -> MarkdownInlineText(
-            node,
-            parsed,
-            style = headingStyle(node.level),
-            modifier = Modifier.semantics { heading() },
-            preserveSoftBreaks = preserveSoftBreaks,
-        )
+        // so a reader is told a section starts here. H1/H2 draw a subtle 1.dp
+        // bottom hairline (alpha 0.14) without altering the block's vertical rhythm.
+        is Heading -> {
+            val hairlineColor = LocalContentColor.current.copy(alpha = 0.14f)
+            val headingModifier = Modifier
+                .then(
+                    if (node.level <= 2) {
+                        Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                val strokePx = 1.dp.toPx()
+                                val y = size.height - strokePx / 2f
+                                drawLine(
+                                    color = hairlineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = strokePx,
+                                )
+                            }
+                    } else {
+                        Modifier
+                    },
+                )
+                .semantics { heading() }
+            MarkdownInlineText(
+                node,
+                parsed,
+                style = headingStyle(node.level),
+                modifier = headingModifier,
+                preserveSoftBreaks = preserveSoftBreaks,
+            )
+        }
         is BlockQuote -> MarkdownBlockQuote(node, parsed, preserveSoftBreaks)
         is BulletList -> MarkdownList(node, ordered = false, parsed = parsed, preserveSoftBreaks = preserveSoftBreaks)
         is OrderedList -> MarkdownList(node, ordered = true, parsed = parsed, preserveSoftBreaks = preserveSoftBreaks)
@@ -659,29 +760,133 @@ private fun headingStyle(level: Int): TextStyle {
 }
 
 /**
- * A quote: a bar down its left side with the words on a tinted plate. The bar is
- * thick enough to read as a mark at phone distance (4dp, not a hairline), the
- * plate's own corners are rounded on the trailing edge only ([QuoteRadius]), and
- * the words keep the body's line — a quote is read, not skimmed, so it does not
- * shrink.
+ * A quote or GFM semantic alert callout (`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` /
+ * `[!WARNING]` / `[!CAUTION]`). Regular quotes keep a 4dp leading bar on a tinted
+ * plate and distinguish nested quotes visually by depth; alert callouts upgrade
+ * to semantic accent bars, soft tinted containers, and localized icon+title rows.
  */
 @Composable
 private fun MarkdownBlockQuote(node: BlockQuote, parsed: ParsedMarkdown, preserveSoftBreaks: Boolean = false) {
+    val callout = parsed.callouts[node]
+    if (callout != null) {
+        MarkdownCalloutCard(node = node, kind = callout, parsed = parsed, preserveSoftBreaks = preserveSoftBreaks)
+        return
+    }
     val colors = MaterialTheme.hapi
+    val depth = remember(node) { blockquoteDepth(node) }
+    val nested = depth > 0
+    val barWidth = if (nested) 3.dp else QuoteBarWidth
+    val barColor = if (nested) {
+        colors.link.copy(alpha = if (colors.isDark) 0.55f else 0.40f)
+    } else {
+        colors.blockquoteBar
+    }
+    val plateColor = if (nested) {
+        (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.035f).compositeOver(colors.blockquoteBackground)
+    } else {
+        colors.blockquoteBackground
+    }
+    val shape = RoundedCornerShape(topEnd = QuoteRadius, bottomEnd = QuoteRadius)
     Row(
         modifier = Modifier
+            .fillMaxWidth()
+            .then(if (nested) Modifier.padding(start = 4.dp) else Modifier)
             .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(topEnd = QuoteRadius, bottomEnd = QuoteRadius))
-            .background(colors.blockquoteBackground),
+            .clip(shape)
+            .background(plateColor)
+            .testTag(if (nested) "md-blockquote-nested" else "md-blockquote"),
+    ) {
+        Box(
+            Modifier
+                .width(barWidth)
+                .fillMaxHeight()
+                .background(barColor),
+        )
+        CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+            }
+        }
+    }
+}
+
+private fun blockquoteDepth(node: BlockQuote): Int {
+    var depth = 0
+    var ancestor = node.parent
+    while (ancestor != null) {
+        if (ancestor is BlockQuote) depth += 1
+        ancestor = ancestor.parent
+    }
+    return depth
+}
+
+@Composable
+private fun MarkdownCalloutCard(
+    node: BlockQuote,
+    kind: MarkdownCalloutKind,
+    parsed: ParsedMarkdown,
+    preserveSoftBreaks: Boolean,
+) {
+    val colors = MaterialTheme.hapi
+    val isDark = colors.isDark
+    val accent = when (kind) {
+        MarkdownCalloutKind.NOTE -> if (isDark) HapiPalette.blue300 else HapiPalette.blue500
+        MarkdownCalloutKind.TIP -> if (isDark) HapiPalette.emerald400 else HapiPalette.emerald600
+        MarkdownCalloutKind.IMPORTANT -> if (isDark) Color(0xFFA371F7) else Color(0xFF8250DF)
+        MarkdownCalloutKind.WARNING -> if (isDark) HapiPalette.amber400 else HapiPalette.amber600
+        MarkdownCalloutKind.CAUTION -> if (isDark) HapiPalette.red400 else HapiPalette.red600
+    }
+    val icon = when (kind) {
+        MarkdownCalloutKind.NOTE -> HapiIcons.Info
+        MarkdownCalloutKind.TIP -> HapiIcons.Bulb
+        MarkdownCalloutKind.IMPORTANT -> HapiIcons.ToolSparkles
+        MarkdownCalloutKind.WARNING -> HapiIcons.ToolAlertTriangle
+        MarkdownCalloutKind.CAUTION -> HapiIcons.AttachmentError
+    }
+    val title = stringResource(
+        when (kind) {
+            MarkdownCalloutKind.NOTE -> R.string.berry_md_callout_note
+            MarkdownCalloutKind.TIP -> R.string.berry_md_callout_tip
+            MarkdownCalloutKind.IMPORTANT -> R.string.berry_md_callout_important
+            MarkdownCalloutKind.WARNING -> R.string.berry_md_callout_warning
+            MarkdownCalloutKind.CAUTION -> R.string.berry_md_callout_caution
+        },
+    )
+    val shape = RoundedCornerShape(QuoteRadius)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(shape)
+            .background(accent.copy(alpha = if (isDark) 0.14f else 0.08f))
+            .border(0.5.dp, accent.copy(alpha = if (isDark) 0.30f else 0.22f), shape)
+            .testTag("md-callout-${kind.name.lowercase(Locale.ROOT)}"),
     ) {
         Box(
             Modifier
                 .width(QuoteBarWidth)
                 .fillMaxHeight()
-                .background(colors.blockquoteBar),
+                .background(accent),
         )
-        CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = if (node.firstChild != null) 4.dp else 0.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                )
+            }
+            if (node.firstChild != null) {
                 MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
             }
         }
@@ -730,22 +935,49 @@ private fun MarkdownListItem(
     task: Boolean? = null,
     preserveSoftBreaks: Boolean = false,
 ) {
+    val tokens = MaterialTheme.hapiTokens
+    val colors = MaterialTheme.hapi
     Row {
         // web: `pl-6` puts the text 24px in; the outside marker (hint
         // colored) ends 12px short of it. Both kinds of marker keep the
         // text on that line, measured on the web's reference page.
         if (task != null) {
-            // OEM emoji fonts colorize U+2610/U+2611, so task checkboxes draw
-            // as stroke glyphs instead of text markers.
-            Icon(
-                imageVector = if (task) HapiSquareCheckGlyph else HapiSquareGlyph,
-                contentDescription = null,
+            val stateLabel = stringResource(if (task) R.string.berry_md_task_done else R.string.berry_md_task_todo)
+            val boxShape = RoundedCornerShape(5.dp)
+            Box(
                 modifier = Modifier
                     .width(ListIndent)
-                    .padding(end = 6.dp)
-                    .size(14.dp),
-                tint = MaterialTheme.hapi.hint,
-            )
+                    .padding(top = 5.dp),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                if (task) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(17.dp)
+                            .clip(boxShape)
+                            .background(tokens.badgeSuccessText)
+                            .semantics { stateDescription = stateLabel }
+                            .testTag("md-task-checkbox-checked"),
+                    ) {
+                        Icon(
+                            imageVector = HapiIcons.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(17.dp)
+                            .clip(boxShape)
+                            .border(1.5.dp, colors.hint.copy(alpha = 0.55f), boxShape)
+                            .semantics { stateDescription = stateLabel }
+                            .testTag("md-task-checkbox-unchecked"),
+                    )
+                }
+            }
         } else if (marker != null) {
             // A wide marker ("10.") grows leftward, as an outside one does,
             // instead of wrapping inside the slot.
@@ -792,8 +1024,23 @@ private fun MarkdownListItem(
                     },
             )
         }
-        Column {
-            MarkdownBlockChildren(item, parsed, inListItem = true, preserveSoftBreaks = preserveSoftBreaks)
+        val itemContentColor = when (task) {
+            true -> LocalContentColor.current.copy(alpha = 0.62f)
+            false -> tokens.fg
+            null -> LocalContentColor.current
+        }
+        val itemTextStyle = when (task) {
+            true -> LocalTextStyle.current.copy(textDecoration = TextDecoration.LineThrough)
+            false -> LocalTextStyle.current.copy(textDecoration = TextDecoration.None)
+            null -> LocalTextStyle.current
+        }
+        CompositionLocalProvider(
+            LocalContentColor provides itemContentColor,
+            LocalTextStyle provides itemTextStyle,
+        ) {
+            Column {
+                MarkdownBlockChildren(item, parsed, inListItem = true, preserveSoftBreaks = preserveSoftBreaks)
+            }
         }
     }
 }
@@ -851,20 +1098,59 @@ private fun MarkdownTable(table: TableBlock, parsed: ParsedMarkdown, preserveSof
     val rows = remember(table) { collectTableRows(table) }
     if (rows.isEmpty()) return
     val columnCount = rows.maxOf { it.cells.size }
+    val scrollState = rememberScrollState()
+    val tableShape = RoundedCornerShape(TableRadius)
 
     // The table's plate fills the message width, its corners rounded like a code
-    // block's, and the grid inside it scrolls sideways when a column is wide.
-    // The container's width is read outside the scroller, whose constraints are
-    // unbounded; the margins around blocks are the caller's.
+    // block's, and the grid inside it scrolls sideways when columns are wide —
+    // painting a subtle edge fade whenever more columns remain off-screen.
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val fillWidth = maxWidth
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(TableRadius))
+                .fillMaxWidth()
+                .clip(tableShape)
                 .background(colors.tableBackground)
-                .horizontalScroll(rememberScrollState()),
+                .border(0.5.dp, colors.divider, tableShape)
+                .drawWithContent {
+                    drawContent()
+                    val maxScroll = scrollState.maxValue
+                    if (maxScroll > 0) {
+                        val fadeWidth = 24.dp.toPx().coerceAtMost(size.width * 0.25f)
+                        if (scrollState.value < maxScroll) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, colors.tableBackground.copy(alpha = 0.92f)),
+                                    startX = size.width - fadeWidth,
+                                    endX = size.width,
+                                ),
+                                topLeft = Offset(size.width - fadeWidth, 0f),
+                                size = Size(fadeWidth, size.height),
+                            )
+                        }
+                        if (scrollState.value > 0) {
+                            val leftFade = 16.dp.toPx().coerceAtMost(size.width * 0.2f)
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(colors.tableBackground.copy(alpha = 0.85f), Color.Transparent),
+                                    startX = 0f,
+                                    endX = leftFade,
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(leftFade, size.height),
+                            )
+                        }
+                    }
+                }
+                .testTag("md-table"),
         ) {
-            TableGrid(rows, columnCount, colors, parsed, fillWidth = fillWidth, preserveSoftBreaks = preserveSoftBreaks)
+            Box(
+                modifier = Modifier
+                    .horizontalScroll(scrollState)
+                    .testTag("md-table-scroll"),
+            ) {
+                TableGrid(rows, columnCount, colors, parsed, fillWidth = fillWidth, preserveSoftBreaks = preserveSoftBreaks)
+            }
         }
     }
 }
@@ -909,13 +1195,29 @@ private fun TableGrid(
     // A cell is 14/20 in 12dp of side padding and 10 above and below: a little
     // more air than the browser's 8, because a two-line cell on a phone needs it.
     val cellStyle = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
+    val headerBg = MaterialTheme.colorScheme.surfaceTint
+        .copy(alpha = if (colors.isDark) 0.12f else 0.06f)
+        .compositeOver(colors.tableHeaderBackground)
+    val zebraTint = (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.03f)
+    val zebraBg = zebraTint.compositeOver(colors.tableBackground)
+    var dataRowIndex = 0
+    val rowBackgrounds = rows.map { row ->
+        if (row.isHeader) {
+            headerBg
+        } else {
+            val isEvenDataRow = (dataRowIndex % 2) == 1
+            dataRowIndex += 1
+            if (isEvenDataRow) zebraBg else colors.tableBackground
+        }
+    }
     Layout(
         content = {
             rows.forEachIndexed { r, row ->
                 Box(
                     Modifier
                         .layoutId("bg:$r")
-                        .background(if (row.isHeader) colors.tableHeaderBackground else colors.tableBackground),
+                        .background(rowBackgrounds[r])
+                        .testTag(if (row.isHeader) "md-table-header-$r" else "md-table-row-$r"),
                 )
                 // A hairline between rows, and a heavier one under the header:
                 // without them a wide table's rows are one wall of text.
@@ -941,7 +1243,7 @@ private fun TableGrid(
                         MarkdownInlineText(
                             cell,
                             parsed,
-                            style = if (row.isHeader) cellStyle.copy(fontWeight = FontWeight.SemiBold) else cellStyle,
+                            style = if (row.isHeader) cellStyle.copy(fontWeight = FontWeight.Bold) else cellStyle,
                             textAlign = when (alignment) {
                                 TableCell.Alignment.CENTER -> TextAlign.Center
                                 TableCell.Alignment.RIGHT -> TextAlign.End
@@ -1127,13 +1429,31 @@ private fun MarkdownInlineText(
     var mathDraws by remember(annotated) { mutableStateOf(emptyList<MathDraw>()) }
     val boxes = codeBoxes
     val draws = mathDraws
+    val inlineCodeFill = remember(colors, searchColors) {
+        searchColors.fg.copy(alpha = if (colors.isDark) 0.07f else 0.045f).compositeOver(colors.inlineCodeBackground)
+    }
+    val inlineCodeStroke = remember(colors, searchColors) {
+        searchColors.border.copy(alpha = if (colors.isDark) 0.48f else 0.36f)
+    }
     val drawBehindText = Modifier.drawBehind {
+        val outerGapPx = CodePillOuterGap.toPx()
+        val radius = CornerRadius(CodeRadius.toPx())
+        val stroke = Stroke(width = 0.75.dp.toPx())
         boxes.forEach { box ->
+            val left = box.left + outerGapPx
+            val width = (box.width - outerGapPx * 2f).coerceAtLeast(2f)
             drawRoundRect(
-                color = colors.inlineCodeBackground,
-                topLeft = Offset(box.left, box.top),
-                size = Size(box.width, box.height),
-                cornerRadius = CornerRadius(CodeRadius.toPx()),
+                color = inlineCodeFill,
+                topLeft = Offset(left, box.top),
+                size = Size(width, box.height),
+                cornerRadius = radius,
+            )
+            drawRoundRect(
+                color = inlineCodeStroke,
+                topLeft = Offset(left, box.top),
+                size = Size(width, box.height),
+                cornerRadius = radius,
+                style = stroke,
             )
         }
         draws.forEach { draw ->
@@ -1286,8 +1606,11 @@ private data class CodeBox(val left: Float, val top: Float, val right: Float, va
 private const val CODE_BOX_ABOVE = 0.987f
 private const val CODE_BOX_BELOW = 0.393f
 
-/** `px-[0.38em]`. */
-private const val CODE_PAD_EM = 0.38f
+/** Horizontal pad on each side of an inline code run (`0.42em`), split between outer breathing room and inner pill padding so CJK and Latin text never crowd the pill. */
+private const val CODE_PAD_EM = 0.42f
+
+/** Outer breathing gap on each side of the drawn inline code pill so adjacent CJK characters never touch the pill border. */
+private val CodePillOuterGap = 1.5.dp
 
 /** `rounded-md`. */
 private val CodeRadius = 6.dp

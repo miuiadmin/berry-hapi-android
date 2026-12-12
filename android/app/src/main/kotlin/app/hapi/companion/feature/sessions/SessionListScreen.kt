@@ -289,9 +289,18 @@ fun SessionListScreen(
      * run, and a single restart would race the run's own end→resume of the row.
      */
     currentRestartRun: (suspend () -> SessionRestartRun?)? = null,
+    /** Opens the new-bot dialog from the Bots section header; falls back to an inline dialog when bots are wired. */
+    onNewBot: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val botListState by viewModel.botListState.collectAsState()
+    val machines by viewModel.machinesList.collectAsState()
+    var localCreateBotOpen by rememberSaveable { mutableStateOf(false) }
+    val openNewBot: (() -> Unit)? = onNewBot ?: if (viewModel.botCreationAvailable) {
+        { localCreateBotOpen = true }
+    } else {
+        null
+    }
     // The content search is on (web `contentSearchActive`): content scope
     // with a non-blank query — the state whose banners and empty state this
     // screen draws. The bots' shortcut hides under any text query, either
@@ -531,6 +540,8 @@ fun SessionListScreen(
                                     },
                                     onArchiveBot = viewModel::archiveBot,
                                     onRetry = viewModel::refreshBots,
+                                    onToggleBotPaused = { botId, paused -> viewModel.toggleBotPaused(botId, paused) },
+                                    onNewBot = openNewBot,
                                     modifier = Modifier.padding(horizontal = 6.dp),
                                 )
                             }
@@ -607,6 +618,8 @@ fun SessionListScreen(
                                         },
                                         onArchiveBot = viewModel::archiveBot,
                                         onRetry = viewModel::refreshBots,
+                                        onToggleBotPaused = { botId, paused -> viewModel.toggleBotPaused(botId, paused) },
+                                        onNewBot = openNewBot,
                                     )
                                 }
                             } else {
@@ -1126,6 +1139,18 @@ fun SessionListScreen(
                     ),
                 )
             },
+        )
+    }
+    if (localCreateBotOpen && onNewBot == null) {
+        CreateBotDialog(
+            machines = machines,
+            checkAgentAvailability = viewModel::checkBotAgentAvailability,
+            onCreateBot = viewModel::createBot,
+            onCreated = { bot ->
+                localCreateBotOpen = false
+                bot.homeChatSessionId?.let { onOpenSession(it, null) }
+            },
+            onDismiss = { localCreateBotOpen = false },
         )
     }
 }

@@ -1,7 +1,6 @@
 package app.hapi.companion.ui.components
 
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -79,9 +78,6 @@ const val HAPI_TOAST_DURATION_MS: Long = 6_000
 /** Web `max-w-sm`: a toast is at most this wide. */
 private val ToastMaxWidth = 384.dp
 private val ToastShape = RoundedCornerShape(8.dp)
-
-/** How far a card lifted too little to be dismissed takes to come back (ms). */
-private const val ToastSettleMs = 150
 
 /**
  * How far up a card has to be lifted to be taken away: a third of itself, but never more than
@@ -303,6 +299,8 @@ internal fun HapiToastCard(
     dragToDismiss: Boolean = false,
 ) {
     val tokens = MaterialTheme.hapiTokens
+    val haptics = rememberHapiHaptics()
+    val reducedMotion = rememberReducedMotion()
     // How far the finger has lifted the card (px, negative going up; 0 = in place), and the
     // job that brings it back when the finger let go without taking it away. The card follows
     // the finger while it is on it; the whole card is keyed by its toast in [HapiToastHost],
@@ -311,6 +309,8 @@ internal fun HapiToastCard(
     var comingBack by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentHaptics by rememberUpdatedState(haptics)
+    val currentReducedMotion by rememberUpdatedState(reducedMotion)
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = modifier
@@ -322,6 +322,7 @@ internal fun HapiToastCard(
             .clip(ToastShape)
             .background(tokens.bg)
             .border(1.dp, tokens.border, ToastShape)
+            .drawWithCache { drawFrostedGlassRim(cornerRadius = 8.dp, isDark = tokens.isDark) }
             // The card itself only closes the toast: no ripple of its own.
             .clickable(interactionSource = null, indication = null, onClick = onClick)
             .then(
@@ -332,10 +333,12 @@ internal fun HapiToastCard(
                     // the conversation the toast is about.
                     Modifier.pointerInput(Unit) {
                         var travel = Offset.Zero
+                        var crossedThreshold = false
                         detectDragGestures(
                             onDragStart = {
                                 comingBack?.cancel()
                                 travel = Offset(0f, lifted)
+                                crossedThreshold = false
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
@@ -343,6 +346,14 @@ internal fun HapiToastCard(
                                 // Follow an upward drag, but never dismiss a
                                 // mostly horizontal gesture that drifts up.
                                 lifted = if (-travel.y > abs(travel.x)) travel.y else 0f
+                                val away = min(size.height / 3f, ToastLiftAway.toPx())
+                                val nowCrossed = -lifted > away
+                                if (nowCrossed && !crossedThreshold) {
+                                    crossedThreshold = true
+                                    currentHaptics.gestureThreshold()
+                                } else if (!nowCrossed && crossedThreshold) {
+                                    crossedThreshold = false
+                                }
                             },
                             onDragEnd = {
                                 // A third of the card, at most [ToastLiftAway]: a tall one is not
@@ -351,10 +362,12 @@ internal fun HapiToastCard(
                                 if (-lifted > away) {
                                     currentOnDismiss()
                                 } else {
-                                    comingBack = settleBack(scope, lifted) { lifted = it }
+                                    comingBack = settleBack(scope, lifted, currentReducedMotion) { lifted = it }
                                 }
                             },
-                            onDragCancel = { comingBack = settleBack(scope, lifted) { lifted = it } },
+                            onDragCancel = {
+                                comingBack = settleBack(scope, lifted, currentReducedMotion) { lifted = it }
+                            },
                         )
                     }
                 } else {
@@ -416,8 +429,17 @@ internal fun HapiToastCard(
  * Brings a card back that was lifted too little to be taken away, unless another
  * drag cancels it first.
  */
-private fun settleBack(scope: CoroutineScope, from: Float, set: (Float) -> Unit): Job = scope.launch {
-    animate(initialValue = from, targetValue = 0f, animationSpec = tween(ToastSettleMs)) { value, _ -> set(value) }
+private fun settleBack(
+    scope: CoroutineScope,
+    from: Float,
+    reducedMotion: Boolean,
+    set: (Float) -> Unit,
+): Job = scope.launch {
+    animate(
+        initialValue = from,
+        targetValue = 0f,
+        animationSpec = HapiMotion.expressiveSpatialDefault(reducedMotion),
+    ) { value, _ -> set(value) }
 }
 
 /**

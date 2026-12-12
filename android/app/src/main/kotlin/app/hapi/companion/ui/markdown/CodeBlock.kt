@@ -1,6 +1,18 @@
 package app.hapi.companion.ui.markdown
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +33,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,11 +60,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import app.hapi.companion.R
-import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.rememberFullTextCopy
+import app.hapi.companion.ui.components.rememberReducedMotion
+import app.hapi.companion.ui.theme.HapiExtendedColors
+import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.HapiTokenSet
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.LocalLineBoxes
 import app.hapi.companion.ui.theme.hapi
@@ -59,6 +77,7 @@ import app.hapi.companion.ui.theme.hapiTokens
 import dev.snipme.highlights.model.BoldHighlight
 import dev.snipme.highlights.model.CodeHighlight
 import dev.snipme.highlights.model.ColorHighlight
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -213,13 +232,39 @@ private val codeLine = HapiTypography.wholeLines(HapiTypography.code)
 /** The web `CodeBlock`'s `text-xs`. */
 private val compactCodeLine = HapiTypography.wholeLines(HapiTypography.code.copy(fontSize = 12.sp, lineHeight = 16.sp))
 
-/** The header's label, `text-[11px] uppercase tracking-[0.08em]`, its line box whole. */
+/** The header's badge label: refined lowercase/canonical monospace pill. */
 private val codeLabel = HapiTypography.wholeLines(
-    HapiTypography.code.copy(fontSize = 11.sp, lineHeight = 16.5.sp, letterSpacing = 0.88.sp),
+    HapiTypography.code.copy(fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.25.sp, fontWeight = FontWeight.Medium),
 )
-private val markdownCodeLabel = codeLabel.copy(lineHeight = 28.sp)
 
-private val truncatedLabelStyle = HapiTypography.wholeLines(HapiTypography.caption.copy(fontSize = 10.sp, lineHeight = 15.sp))
+private val truncatedLabelStyle = HapiTypography.wholeLines(HapiTypography.caption.copy(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium))
+
+/** Auto-revert delay for the code copy checkmark + "Copied" state. */
+internal const val CODE_COPY_REVERT_MS = 2_000L
+
+/** Canonical lowercase language badge label, or uppercased explicit title (e.g. STDOUT, LOGS). */
+internal fun formatCodeBadgeLabel(title: String?, language: String?, fallbackLabel: String): String {
+    val explicitTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicitTitle != null) return explicitTitle.uppercase(Locale.ROOT)
+    val rawLang = language?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+    if (rawLang != null) return rawLang.lowercase(Locale.ROOT)
+    return fallbackLabel.trim().lowercase(Locale.ROOT)
+}
+
+private fun performCodeConfirmHaptic(view: View) {
+    runCatching {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        view.performHapticFeedback(constant)
+    }
+}
+
+private fun performCodeTickHaptic(view: View) {
+    runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+}
 
 /** A 22px button of the code header (`rounded-md p-1`), as wide and tall as it looks. */
 @Composable
@@ -232,6 +277,94 @@ private fun CodeHeaderButton(onClick: () -> Unit, description: String, content: 
             .clickable(onClickLabel = description, onClick = onClick)
             .semantics { contentDescription = description },
     ) { content() }
+}
+
+/**
+ * Copy action for the code header: smoothly swaps to a green checkmark +
+ * "Copied" pill for [CODE_COPY_REVERT_MS] ms with a CONFIRM haptic.
+ */
+@Composable
+private fun CodeCopyButton(
+    code: String,
+    colors: HapiExtendedColors,
+    tokens: HapiTokenSet,
+) {
+    val copyState = rememberFullTextCopy(code, revertAfterMs = CODE_COPY_REVERT_MS)
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
+    val copiedVisual = copyState.copied && !copyState.export
+    val copiedText = stringResource(R.string.berry_md_code_copied)
+    val description = copyState.label
+    val pillShape = RoundedCornerShape(6.dp)
+
+    @Composable
+    fun CopyContent(isCopied: Boolean) {
+        if (isCopied) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = HapiIcons.Check,
+                    contentDescription = null,
+                    tint = HapiPalette.green500,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = copiedText,
+                    style = HapiTypography.wholeLines(
+                        HapiTypography.caption.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    ),
+                    color = HapiPalette.green500,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Icon(
+                imageVector = if (copyState.export) HapiIcons.Share else HapiIcons.Copy,
+                contentDescription = null,
+                tint = colors.codeHeaderForeground,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .testTag("code-copy-button")
+            .heightIn(min = 22.dp)
+            .clip(pillShape)
+            .then(
+                if (copiedVisual) Modifier.background(HapiPalette.green500.copy(alpha = 0.14f))
+                else Modifier,
+            )
+            .clickable(enabled = !copyState.busy, onClickLabel = description) {
+                copyState.invoke()
+                if (!copyState.export) performCodeConfirmHaptic(view)
+            }
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .padding(horizontal = if (copiedVisual) 6.dp else 4.dp, vertical = 2.dp),
+    ) {
+        if (reducedMotion) {
+            CopyContent(copiedVisual)
+        } else {
+            AnimatedContent(
+                targetState = copiedVisual,
+                transitionSpec = {
+                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.88f, animationSpec = tween(150)))
+                        .togetherWith(fadeOut(tween(120)))
+                },
+                label = "code-copy-state",
+            ) { isCopied ->
+                CopyContent(isCopied)
+            }
+        }
+    }
 }
 
 /**
@@ -284,6 +417,7 @@ fun CodeBlock(
     val tokens = MaterialTheme.hapiTokens
     val codeWrap = LocalCodeWrap.current
     val textColor = LocalContentColor.current
+    val view = LocalView.current
     // The web's `stripTrailingNewline`: one newline at the end closes the
     // last line, it does not start another (the gutter and the code both).
     val shown = remember(code) { code.removeSuffix("\n") }
@@ -291,7 +425,9 @@ fun CodeBlock(
     val bodyStyle = codeLineOr(compact)
     // Nothing left to lay out still takes its line.
     val oneLine = if (shown.isEmpty()) with(LocalDensity.current) { bodyStyle.lineHeight.toDp() } else 0.dp
-    val collapsed = collapseLongContent && (code.length > COLLAPSE_CHAR_THRESHOLD || lines > COLLAPSE_LINE_THRESHOLD)
+    val canCollapse = collapseLongContent && (code.length > COLLAPSE_CHAR_THRESHOLD || lines > COLLAPSE_LINE_THRESHOLD)
+    var userExpanded by remember(code, collapseLongContent) { mutableStateOf(false) }
+    val collapsed = canCollapse && !userExpanded
     // When collapsed, only highlight and lay out the visible prefix instead of
     // measuring tens of thousands of hidden lines just to clip them at collapsedHeight.
     val previewMaxLines = remember(collapsedHeight, bodyStyle) {
@@ -312,40 +448,49 @@ fun CodeBlock(
             }
         }
     }
-    // CSS `uppercase`; Compose 1.8 has no text transform, so the label itself is.
-    val label = (title?.takeIf { it.isNotBlank() } ?: language?.takeIf { it != "unknown" } ?: fallbackLabel)
-        .lowercase().uppercase()
+    val label = remember(title, language, fallbackLabel) {
+        formatCodeBadgeLabel(title, language, fallbackLabel)
+    }
 
     Box(modifier) {
-        Column(
-            modifier = Modifier
-                .clip(RoundedCornerShape(CodeBlockRadius))
-                .background(colors.codeBackground),
-        ) {
-            // web: the bar above the code — `pl-[22px] pr-[10px] py-2`: an 11px
-            // uppercase mono label (`tracking-[0.08em]`), then (`gap-3`) two 22px
-            // buttons 4px apart with 14px glyphs. Markdown's label sits on the
-            // body's 28px line (44 tall with the buttons); the CodeBlock's on its
-            // own 16.5px one (38 with them, 32.5 without).
+        Box(modifier = Modifier.clip(RoundedCornerShape(CodeBlockRadius))) {
+            Column(
+                modifier = Modifier
+                    .background(colors.codeBackground),
+            ) {
+            // Sleek header bar: canonical lowercase/title badge pill on the start,
+            // wrap toggle and copy-with-confirmation pill on the end.
             Row(
                 modifier = Modifier
                     .testTag("code-header")
                     .fillMaxWidth()
                     .background(colors.codeHeaderBackground)
-                    .padding(start = 22.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = label,
-                    style = if (compact) codeLabel else markdownCodeLabel,
-                    color = colors.codeHeaderForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    // Fill the remainder so short labels cannot pull the action
-                    // away from the trailing edge (weight(fill = false) did).
+                Box(
                     modifier = Modifier.weight(1f),
-                )
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val badgeShape = RoundedCornerShape(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .testTag("code-lang-badge")
+                            .clip(badgeShape)
+                            .background(tokens.subtleBg)
+                            .border(0.5.dp, tokens.border.copy(alpha = 0.55f), badgeShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = codeLabel,
+                            color = colors.codeHeaderForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (showActions) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         CodeHeaderButton(
@@ -361,7 +506,7 @@ fun CodeBlock(
                                 tint = if (codeWrap.wrap) MaterialTheme.colorScheme.onSurface else colors.codeHeaderForeground,
                             )
                         }
-                        FullTextAction(code, compact = true, buttonSize = 22.dp, glyphSize = 14.dp)
+                        CodeCopyButton(code = code, colors = colors, tokens = tokens)
                     }
                 }
             }
@@ -463,10 +608,31 @@ fun CodeBlock(
                 }
                 }
             }
+            if (canCollapse && userExpanded && showActions) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.codeHeaderBackground)
+                        .clickable {
+                            performCodeTickHaptic(view)
+                            userExpanded = false
+                        }
+                        .padding(vertical = 7.dp)
+                        .testTag("code-collapse"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.berry_md_code_collapse),
+                        style = truncatedLabelStyle,
+                        color = tokens.hint,
+                    )
+                }
+            }
         }
         if (collapsed) {
-            // web: a fade from the code's own colour with a note on it
-            // (`pt-10 pb-2 px-2` — the note 8px above the cut).
+            // Soft vertical gradient fading into the code block's background +
+            // centered pill expand bar (interactive when standalone; passive note
+            // when embedded inside a clickable card such as CliOutputBlockView).
             Box(
                 contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier.matchParentSize(),
@@ -479,25 +645,55 @@ fun CodeBlock(
                             Brush.verticalGradient(
                                 listOf(
                                     colors.codeBackground.copy(alpha = 0f),
-                                    colors.codeBackground.copy(alpha = 0.94f),
+                                    colors.codeBackground.copy(alpha = 0.88f),
                                     colors.codeBackground,
                                 ),
                             ),
                         )
-                        .padding(start = 8.dp, end = 8.dp, top = 40.dp, bottom = 8.dp),
+                        .padding(start = 12.dp, end = 12.dp, top = 44.dp, bottom = 8.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.code_truncated),
-                        style = truncatedLabelStyle,
-                        color = tokens.hint,
+                    val expandText = if (showActions) {
+                        stringResource(R.string.berry_md_code_expand, lines)
+                    } else {
+                        stringResource(R.string.code_truncated)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .testTag("code-truncated")
                             .clip(CircleShape)
-                            .background(tokens.chatUserChipBg)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
+                            .background(colors.codeHeaderBackground)
+                            .border(0.5.dp, tokens.border.copy(alpha = 0.65f), CircleShape)
+                            .then(
+                                if (showActions) {
+                                    Modifier.clickable {
+                                        performCodeTickHaptic(view)
+                                        userExpanded = true
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        if (showActions) {
+                            Icon(
+                                imageVector = HapiIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = tokens.hint,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            text = expandText,
+                            style = truncatedLabelStyle,
+                            color = tokens.fg.copy(alpha = 0.78f),
+                        )
+                    }
                 }
             }
+        }
         }
     }
 }

@@ -273,12 +273,10 @@ class CodeSpecimenTest {
         near(row.bottom + 8.dp, header.top, "the code block 8px under the row")
         near(row.left, header.left, "as wide as the row")
         near(row.right, header.right, "as wide as the row")
-        // P7c: the header keeps 10px above and below its label instead of the
-        // browser's 8 — a 32.5dp strip is a squeeze on a phone, and its own line
-        // box no longer reads as separated from the code under it.
-        near(10.dp * 2 + 16.5.dp, header.h(), "a 16.5px label with 10px above and below: no buttons to make it taller")
+        // Header bar: 8dp top/bottom around the 20dp pill badge (16dp text + 2dp top/bottom).
+        near(8.dp * 2 + 20.dp, header.h(), "a 20px badge pill with 8px above and below")
         val label = text("TERMINAL OUTPUT")
-        near(header.left + 22.dp, label.left, "the label 22px in")
+        near(header.left + 22.dp, label.left, "the badge text sits 22px in (14px start + 8px pill pad)")
         near(header.midY(), label.midY(), "the label on the header's middle")
         near(header.bottom, body.top, "the body straight under the header")
         near(14.dp + 16.dp * 10 + 14.dp, body.h(), "ten lines of the output, 14px above and below")
@@ -309,11 +307,11 @@ class CodeSpecimenTest {
             Box(Modifier.fillMaxSize().padding(12.dp)) { CliOutputBlockView(long("k1", 30)) }
         }
         compose.waitForIdle()
-        // 34 lines: the card is cut at 220, the note 8px above the cut.
+        // 34 lines: the card is cut at 220, the note pill 8px above the cut.
         near(220.dp, tag("code-body").h(), "the preview's height")
         val note = tag("code-truncated")
         near(tag("code-body").bottom - 8.dp, note.bottom, "the note 8px above the cut")
-        near(19.dp, note.h(), "10px text in a 15px line, 2px above and below")
+        near(24.dp, note.h(), "11px text in a 16px line, 4px above and below")
         compose.onNodeWithTag("cli-output-card").performClick()
 
         val dialog = one(hasTestTag("hapi-dialog"))
@@ -326,7 +324,7 @@ class CodeSpecimenTest {
         val header = inDialog(hasTestTag("code-header"))
         near(title.bottom + 12.dp, header.top, "the code 12px under the title")
         near(16.dp, box.right - header.right, "16px inside the box")
-        near(10.dp * 2 + 22.dp, header.h(), "a 16.5px label between two 22px buttons, 10px above and below")
+        near(8.dp * 2 + 22.dp, header.h(), "22px header actions with 8px above and below")
         val copy = inDialog(hasContentDescription(strings.getString(R.string.chat_copy_full_content)))
         near(header.right - 10.dp, copy.right, "the copy button at the header's end")
         val body = inDialog(hasTestTag("code-body"))

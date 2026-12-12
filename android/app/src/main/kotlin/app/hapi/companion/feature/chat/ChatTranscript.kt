@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -79,6 +80,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.drawFrostedGlassRim
+import app.hapi.companion.ui.components.rememberHapiHaptics
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.companion.R
@@ -1228,6 +1231,7 @@ internal fun JumpToLatestButton(
     unseenCount: Int = 0,
 ) {
     val tokens = MaterialTheme.hapiTokens
+    val haptics = rememberHapiHaptics()
     val hasCount = unseenCount > 0
     val label = if (hasCount) {
         // Web: `${t('misc.newMessage')} — ${t('misc.scrollToBottom')}`.
@@ -1248,8 +1252,21 @@ internal fun JumpToLatestButton(
         tonalElevation = 0.dp,
         modifier = modifier
             .size(40.dp)
+            .drawWithCache {
+                drawFrostedGlassRim(
+                    cornerRadius = 20.dp,
+                    isDark = tokens.isDark,
+                )
+            }
             .clip(CircleShape)
-            .clickable(enabled = !jumping, role = Role.Button, onClick = onClick)
+            .clickable(
+                enabled = !jumping,
+                role = Role.Button,
+                onClick = {
+                    haptics.tick()
+                    onClick()
+                },
+            )
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 role = Role.Button

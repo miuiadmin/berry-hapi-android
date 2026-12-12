@@ -33,6 +33,7 @@ import app.hapi.protocol.wire.PrChipDisplayProfile
 import app.hapi.protocol.wire.SessionListOrder
 import app.hapi.protocol.wire.SessionListSort
 import app.hapi.protocol.wire.SessionSummary
+import app.hapi.protocol.wire.UpdateBotRequest
 import app.hapi.protocol.wire.sortSessionSummaries
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
@@ -2436,9 +2437,15 @@ class SessionListViewModel(
         runOnScope(scope) { sessionStore.removePrimaryExternalRef(sessionId) }
     }
 
+    val botCreationAvailable: Boolean
+        get() = botStore != null && botAgentAvailability != null
+
     fun refreshBots() {
         botStore?.refreshNow()
     }
+
+    suspend fun toggleBotPaused(botId: String, paused: Boolean): BotSummary =
+        botStore?.updateBot(botId, UpdateBotRequest(paused = paused)) ?: error("bots not wired")
 
     suspend fun archiveBot(botId: String) {
         botStore?.archiveBot(botId) ?: error("bots not wired")

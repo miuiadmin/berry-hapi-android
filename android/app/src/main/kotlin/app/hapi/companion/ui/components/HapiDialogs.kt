@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -130,6 +131,12 @@ fun HapiAlertDialog(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
+                }
+                .drawWithCache {
+                    drawFrostedGlassRim(
+                        cornerRadius = 12.dp,
+                        isDark = tokens.isDark,
+                    )
                 }
                 .testTag("hapi-dialog"),
             shape = RoundedCornerShape(12.dp),

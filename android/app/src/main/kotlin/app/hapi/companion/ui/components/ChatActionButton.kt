@@ -1,6 +1,9 @@
 package app.hapi.companion.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
@@ -11,7 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,24 +47,48 @@ fun ChatActionButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val sized = modifier.defaultMinSize(minHeight = 48.dp)
+    val reducedMotion = rememberReducedMotion()
+    val haptics = rememberHapiHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(
+        targetValue = if (pressed && enabled && !reducedMotion) 0.96f else 1f,
+        animationSpec = HapiMotion.expressiveSpatialFast(reducedMotion),
+        label = "chat-action-button-press-scale",
+    )
+    val sized = modifier
+        .defaultMinSize(minHeight = 48.dp)
+        .graphicsLayer {
+            val scale = pressScale.value
+            scaleX = scale
+            scaleY = scale
+        }
+    val onActionClick: () -> Unit = {
+        when (prominence) {
+            ChatActionProminence.Primary -> haptics.confirm()
+            ChatActionProminence.Secondary -> haptics.tick()
+        }
+        onClick()
+    }
     val textStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
     when (prominence) {
         ChatActionProminence.Primary -> Button(
-            onClick = onClick,
+            onClick = onActionClick,
             modifier = sized,
             enabled = enabled,
             shape = ChatActionShape,
             contentPadding = ChatActionPadding,
+            interactionSource = interactionSource,
         ) { ProvideTextStyle(textStyle) { content() } }
         ChatActionProminence.Secondary -> OutlinedButton(
-            onClick = onClick,
+            onClick = onActionClick,
             modifier = sized,
             enabled = enabled,
             shape = ChatActionShape,
             contentPadding = ChatActionPadding,
             border = BorderStroke(1.dp, MaterialTheme.hapi.divider),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+            interactionSource = interactionSource,
         ) { ProvideTextStyle(textStyle) { content() } }
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.AlignmentLine
@@ -457,6 +458,18 @@ internal fun ComposerStatusBar(
     } else {
         1f
     }
+    val thinkingHalo = if (word == StatusWord.THINKING) {
+        // Soft dual-layer breathing halo while thinking (no rotation; frozen under reduced motion).
+        rememberPulseAlpha(
+            label = "status-thinking-halo",
+            from = 0.25f,
+            to = 0.90f,
+            periodMillis = 1_600,
+            easing = PulseEasing,
+        )
+    } else {
+        0f
+    }
     val textStyle = MaterialTheme.typography.bodySmall
     val context = status.contextUsage
     val hasContext = context != null
@@ -486,6 +499,27 @@ internal fun ComposerStatusBar(
                 Box(
                     Modifier
                         .size(DotSize)
+                        .then(
+                            if (word == StatusWord.THINKING) {
+                                Modifier.drawBehind {
+                                    val baseRadius = size.minDimension / 2f
+                                    // Outer ambient halo layer
+                                    drawCircle(
+                                        color = wordColor.copy(alpha = 0.14f * thinkingHalo),
+                                        radius = baseRadius * (1.55f + 0.55f * thinkingHalo),
+                                        center = center,
+                                    )
+                                    // Inner warm glow layer
+                                    drawCircle(
+                                        color = wordColor.copy(alpha = 0.28f * thinkingHalo),
+                                        radius = baseRadius * (1.20f + 0.25f * thinkingHalo),
+                                        center = center,
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .alpha(dotAlpha)
                         .background(wordColor, CircleShape)
                         .clickable(enabled = pendingTap != null) {

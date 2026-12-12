@@ -39,6 +39,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -138,6 +139,7 @@ object HapiMenuDefaults {
 @Composable
 fun HapiMenuSurface(kind: HapiMenuKind, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val tokens = MaterialTheme.hapiTokens
+    val cornerRadius = if (kind == HapiMenuKind.Actions) 8.dp else 12.dp
     val shape = if (kind == HapiMenuKind.Actions) HapiActionMenuDefaults.Shape else HapiMenuDefaults.Shape
     Column(
         // The tag comes first, so that the node it names is the whole box, its hairline included.
@@ -148,6 +150,13 @@ fun HapiMenuSurface(kind: HapiMenuKind, modifier: Modifier = Modifier, content: 
             .clip(shape)
             .background(tokens.bg, shape)
             .border(1.dp, tokens.border, shape)
+            .drawWithCache {
+                drawFrostedGlassRim(
+                    cornerRadius = cornerRadius,
+                    isDark = tokens.isDark,
+                    inset = 1.dp,
+                )
+            }
             // The hairline is part of the box: 1px of it, then the 4px of padding.
             .padding(1.dp)
             .padding(4.dp),

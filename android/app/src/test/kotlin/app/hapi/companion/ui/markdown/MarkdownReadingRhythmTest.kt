@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import app.hapi.companion.ui.theme.HapiTheme
 import kotlin.math.abs
 import kotlin.test.assertEquals
@@ -102,6 +103,9 @@ class MarkdownReadingRhythmTest {
         val tops = (1..6).map { headingMetrics(it).top.value }
         assertEquals(tops.sortedDescending(), tops)
         assertTrue((1..6).all { headingMetrics(it).bottom.value <= 8f })
+        // H1 and H2 tighten tracking to -0.02em for crisp long-form hierarchy.
+        assertEquals((-0.02).em, headingMetrics(1).letterSpacing)
+        assertEquals((-0.02).em, headingMetrics(2).letterSpacing)
     }
 
     @Test

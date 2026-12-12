@@ -1,5 +1,9 @@
 package app.hapi.companion.feature.chat.blocks
 
+import android.graphics.RuntimeShader
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.rememberLoopFraction
+import app.hapi.companion.ui.components.rememberPulseAlpha
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -34,8 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -55,6 +65,7 @@ import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.markdown.MarkdownMetrics
 import app.hapi.companion.ui.markdown.MarkdownStreaming
 import app.hapi.companion.ui.markdown.headingMetrics
+import app.hapi.companion.ui.theme.HapiPalette
 import app.hapi.protocol.markdown.MarkdownTransforms
 import app.hapi.protocol.markdown.MathBlockNode
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -75,11 +86,6 @@ import app.hapi.protocol.chat.NotifySummaryParser
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.compositionLocalOf
@@ -151,14 +157,82 @@ internal fun highlightSearchMatches(
 /** Web `ShimmerDot`: the pulse beside "Reasoning" while its part is still being written. */
 @Composable
 internal fun StreamingPulseDot(modifier: Modifier = Modifier, tint: Color) {
-    val transition = rememberInfiniteTransition(label = "reasoning-pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.2f,
-        animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse),
-        label = "reasoning-pulse-alpha",
+    val alpha = rememberPulseAlpha(
+        label = "reasoning-pulse",
+        from = 1f,
+        to = 0.2f,
+        periodMillis = 900,
     )
     Box(modifier.size(6.dp).clip(CircleShape).background(tint.copy(alpha = alpha)).testTag("reasoning-streaming"))
+}
+
+private const val REASONING_AURORA_AGSL = """
+uniform float2 iResolution;
+uniform float iTime;
+uniform half4 iColorA;
+uniform half4 iColorB;
+uniform half4 iColorC;
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(iResolution, float2(1.0));
+    float phase = iTime * 6.2831853;
+    float wave = 0.5 + 0.5 * sin(uv.x * 5.0 - phase);
+    float glow = 0.5 + 0.5 * cos(uv.x * 3.0 + phase * 0.7);
+    half4 ab = mix(iColorA, iColorB, half(wave));
+    return mix(ab, iColorC, half(glow * 0.55));
+}
+"""
+
+private fun createReasoningAuroraShader(): Any? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+    return runCatching { RuntimeShader(REASONING_AURORA_AGSL) }.getOrNull()
+}
+
+private fun performReasoningTickHaptic(view: View) {
+    runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+}
+
+/**
+ * 1.5dp aurora light ribbon along the top edge of a live streaming reasoning
+ * card (API 33+ AGSL RuntimeShader with linearGradient fallback; zero rotation;
+ * static under reduced motion; completely unmounted once streaming finishes).
+ */
+@Composable
+private fun ReasoningAuroraTopBar(modifier: Modifier = Modifier) {
+    val isDark = MaterialTheme.hapi.isDark
+    val phase = rememberLoopFraction(label = "reasoning-aurora", periodMillis = 2_400)
+    val shader = remember { createReasoningAuroraShader() }
+    val colorA = HapiPalette.blue500.copy(alpha = if (isDark) 0.90f else 0.78f)
+    val colorB = HapiPalette.sky500.copy(alpha = if (isDark) 0.85f else 0.68f)
+    val colorC = Color(0xFF7C3AED).copy(alpha = if (isDark) 0.80f else 0.62f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(1.5.dp)
+            .drawWithCache {
+                onDrawBehind {
+                    val brush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader is RuntimeShader) {
+                        runCatching {
+                            shader.setFloatUniform("iResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+                            shader.setFloatUniform("iTime", phase)
+                            shader.setFloatUniform("iColorA", colorA.red, colorA.green, colorA.blue, colorA.alpha)
+                            shader.setFloatUniform("iColorB", colorB.red, colorB.green, colorB.blue, colorB.alpha)
+                            shader.setFloatUniform("iColorC", colorC.red, colorC.green, colorC.blue, colorC.alpha)
+                            ShaderBrush(shader)
+                        }.getOrNull()
+                    } else {
+                        null
+                    } ?: run {
+                        val shift = size.width * (phase - 0.5f) * 1.6f
+                        Brush.linearGradient(
+                            colors = listOf(colorA, colorB, colorC, colorA),
+                            start = Offset(shift, 0f),
+                            end = Offset(shift + size.width, 0f),
+                        )
+                    }
+                    drawRect(brush = brush)
+                }
+            },
+    )
 }
 
 /**
@@ -468,8 +542,10 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
         bodyScroll.scrollTo(bodyScroll.maxValue)
     }
 
+    val view = LocalView.current
+
     // web: `aui-reasoning-group my-3 rounded-2xl bg-[var(--app-reasoning-bg)]`.
-    Column(
+    Box(
         modifier
             .testTag("reasoning-card")
             .fillMaxWidth()
@@ -477,78 +553,88 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.hapi.reasoningBackground),
     ) {
-        // web: `flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[var(--app-hint)]`.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button) {
-                    val next = !expanded
-                    expanded = next
-                    foldedByReader = !next
-                    if (next) followsTail = true
-                }
-                .semantics { stateDescription = stateLabel }
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .testTag("reasoning-toggle"),
-        ) {
-            // web: a 12px chevron that turns a quarter once the block is open.
-            Icon(
-                imageVector = HapiIcons.ReasoningChevron,
-                contentDescription = null,
-                tint = hint,
-                modifier = Modifier.size(12.dp).rotate(chevronRotation),
-            )
-            Text(
-                text = stringResource(R.string.chat_reasoning),
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = hint,
-            )
-            // web: `{isStreaming && <span className="ml-1 …"><ShimmerDot /></span>}`.
-            if (streaming) {
-                StreamingPulseDot(modifier = Modifier.padding(start = 4.dp), tint = hint)
-            }
-        }
-        if (expanded) {
-            // web `aui-reasoning-scroll`: `border-t px-3.5 py-3` — the rule
-            // takes a pixel of the box — and the text is ordinary Markdown, in
-            // the foreground color.
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // web: `flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[var(--app-hint)]`.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = bodyMaxHeight)
-                    .verticalScroll(bodyScroll),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .testTag("reasoning-body")
-                        .fillMaxWidth()
-                        .drawBehind {
-                            drawLine(
-                                color = divider,
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, 0f),
-                                strokeWidth = 1.dp.toPx(),
-                            )
-                        }
-                        .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
-                ) {
-                    // The same live-tail rules as prose (P7a): a fence this card
-                    // is still writing waits at its source for its closer.
-                    val unclosedFence = remember(block.text, streaming) {
-                        streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
+                    .clickable(role = Role.Button) {
+                        performReasoningTickHaptic(view)
+                        val next = !expanded
+                        expanded = next
+                        foldedByReader = !next
+                        if (next) followsTail = true
                     }
-                    CompositionLocalProvider(
-                        LocalMarkdownStreaming provides MarkdownStreaming(
-                            isStreaming = streaming,
-                            hasUnclosedFence = unclosedFence,
-                        ),
+                    .semantics { stateDescription = stateLabel }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("reasoning-toggle"),
+            ) {
+                // web: a 12px chevron that turns a quarter once the block is open.
+                Icon(
+                    imageVector = HapiIcons.ReasoningChevron,
+                    contentDescription = null,
+                    tint = hint,
+                    modifier = Modifier.size(12.dp).rotate(chevronRotation),
+                )
+                Text(
+                    text = stringResource(R.string.chat_reasoning),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = hint,
+                )
+                // web: `{isStreaming && <span className="ml-1 …"><ShimmerDot /></span>}`.
+                if (streaming) {
+                    StreamingPulseDot(modifier = Modifier.padding(start = 4.dp), tint = hint)
+                }
+            }
+            if (expanded) {
+                // web `aui-reasoning-scroll`: `border-t px-3.5 py-3` — the rule
+                // takes a pixel of the box — and the text is ordinary Markdown, in
+                // the foreground color.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = bodyMaxHeight)
+                        .verticalScroll(bodyScroll),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .testTag("reasoning-body")
+                            .fillMaxWidth()
+                            .drawBehind {
+                                drawLine(
+                                    color = divider,
+                                    start = Offset(0f, 0f),
+                                    end = Offset(size.width, 0f),
+                                    strokeWidth = 1.dp.toPx(),
+                                )
+                            }
+                            .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
                     ) {
-                        Markdown(text = block.text, modifier = Modifier.fillMaxWidth())
+                        // The same live-tail rules as prose (P7a): a fence this card
+                        // is still writing waits at its source for its closer.
+                        val unclosedFence = remember(block.text, streaming) {
+                            streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
+                        }
+                        CompositionLocalProvider(
+                            LocalMarkdownStreaming provides MarkdownStreaming(
+                                isStreaming = streaming,
+                                hasUnclosedFence = unclosedFence,
+                            ),
+                        ) {
+                            Markdown(text = block.text, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
+        }
+        if (streaming) {
+            ReasoningAuroraTopBar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .testTag("reasoning-streaming-ribbon"),
+            )
         }
     }
 }

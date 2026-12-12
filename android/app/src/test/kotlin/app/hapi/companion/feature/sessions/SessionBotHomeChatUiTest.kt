@@ -47,6 +47,7 @@ import app.hapi.protocol.wire.AttachedJob
 import app.hapi.protocol.wire.BotDeletedResponse
 import app.hapi.protocol.wire.BotItemCommentRequest
 import app.hapi.protocol.wire.BotListResponse
+import app.hapi.protocol.wire.BotResponse
 import app.hapi.protocol.wire.BotSummary
 import app.hapi.protocol.wire.CreateBotItemRequest
 import app.hapi.protocol.wire.CreateBotRequest
@@ -264,6 +265,27 @@ class SessionBotHomeChatUiTest {
         assertEquals("机器人归档失败。", context.getString(R.string.bots_ledger_archive_failed))
     }
 
+    @Test
+    fun `home bots section pauses and resumes a bot via SessionListViewModel`() {
+        mount()
+        compose.onNodeWithTag("bot-row-actions-$BOT_ID").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("bot-row-actions-dialog").assertIsDisplayed()
+        compose.onNodeWithTag("bot-row-action-toggle-pause").performClick()
+        compose.waitUntil(5_000) { "update-bot:$BOT_ID:paused=true" in calls }
+        assertEquals(listOf("update-bot:$BOT_ID:paused=true"), calls.toList())
+        compose.onNodeWithText(context.getString(R.string.bots_status_paused)).assertIsDisplayed()
+
+        compose.onNodeWithTag("bot-row-actions-$BOT_ID").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("bot-row-action-toggle-pause").performClick()
+        compose.waitUntil(5_000) { "update-bot:$BOT_ID:paused=false" in calls }
+        assertEquals(
+            listOf("update-bot:$BOT_ID:paused=true", "update-bot:$BOT_ID:paused=false"),
+            calls.toList(),
+        )
+    }
+
     private fun mount(
         chat: Boolean = false,
         active: Boolean = true,
@@ -408,7 +430,19 @@ class SessionBotHomeChatUiTest {
 
         override suspend fun createBot(request: CreateBotRequest) = unused()
         override suspend fun getBot(botId: String) = unused()
-        override suspend fun updateBot(botId: String, request: UpdateBotRequest) = unused()
+        override suspend fun updateBot(botId: String, request: UpdateBotRequest): BotResponse {
+            calls += "update-bot:$botId:paused=${request.paused}"
+            bot = bot.copy(
+                state = when (request.paused) {
+                    true -> "paused"
+                    false -> "active"
+                    null -> bot.state
+                },
+                purpose = request.purpose ?: bot.purpose,
+                updatedAt = bot.updatedAt + 1,
+            )
+            return BotResponse(bot)
+        }
         override suspend fun listBotItems(botId: String) = unused()
         override suspend fun createBotItem(botId: String, request: CreateBotItemRequest): Unit = unused()
         override suspend fun updateBotItem(botId: String, itemId: String, request: UpdateBotItemRequest): Unit = unused()

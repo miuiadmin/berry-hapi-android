@@ -2,6 +2,8 @@ package app.hapi.companion.di
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.RecentSkills
@@ -64,7 +66,9 @@ import coil.decode.SvgDecoder
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -117,11 +121,18 @@ class HubGraph(
     telemetryDevice: TelemetryDeviceWire = TelemetryDeviceWire(id = "test-device", kind = "berry", origin = "direct"),
     /** Client build label for telemetry batches; defaults to a placeholder (tests). */
     telemetryAppVersion: String = "unknown",
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val nowMs: () -> Long = { safeElapsedRealtimeMs() },
 ) : Closeable {
 
+    /** Monotonically increasing identity for this graph instance (distinguishes same-URL re-pairs). */
+    val instanceId: Long = nextInstanceId.incrementAndGet()
+
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        runCatching { Log.w("HubGraph", "Uncaught coroutine failure", throwable) }
+    }
+
     /** Child of nothing on purpose: cancelled explicitly in [close]. */
-    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeExceptionHandler)
 
     private val normalizedPrimaryUrl: String = HubUrls.normalize(hubUrl) ?: hubUrl.trimEnd('/')
 
@@ -143,7 +154,7 @@ class HubGraph(
      * buckets and its stale-job judgement all read [HubClock.now] rather than the phone's wall
      * clock, which a time zone or an NTP step can put hours away from the hub's.
      */
-    val hubClock: HubClock = HubClock()
+    val hubClock: HubClock = HubClock(monotonicMs = nowMs)
 
     val session: HubSession = HubSession(
         hubUrl = normalizedPrimaryUrl,
@@ -182,6 +193,7 @@ class HubGraph(
         transport = sseTransport,
         tokenProvider = SessionTokenProvider(session, credentialStore),
         scope = scope,
+        nowMs = nowMs,
         onConnectionClosed = { _, subscriptionId -> visibilityReporter.onClose(subscriptionId) },
         onUnsubscribed = visibilityReporter::onUnsubscribe,
         onTransportSuccess = { endpoint ->
@@ -245,7 +257,13 @@ class HubGraph(
     val sessionStore: SessionStore = SessionStore(session.api, scope, snapshotDir)
 
     /** Usage quota cache + hub setting (agentQuotaAutoRefresh), per Web stale times. */
-    val usageQuotaStore: UsageQuotaStore = UsageQuotaStore(session.api, scope)
+    val usageQuotaStore: UsageQuotaStore = UsageQuotaStore(
+        scope = scope,
+        loadQuotas = session.api::getUsageQuotas,
+        loadHubSettings = session.api::getHubSettings,
+        updateHubSettings = session.api::updateHubSettings,
+        nowMs = nowMs,
+    )
 
     /**
      * Per-session scratchlist cache (B-M4d), refetched when a session patch
@@ -265,7 +283,9 @@ class HubGraph(
         return session.api.getAgentModelConfig().machines.associate { it.machineId to it.state }
     }
 
-    private val readNamespace = credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    private val readNamespace = runCatching {
+        credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    }.getOrNull()
     val lastSeenStore: LastSeenStore = LastSeenStore(scope, snapshotDir, namespace = readNamespace)
 
     private fun configureReadState() {
@@ -614,20 +634,22 @@ class HubGraph(
     val composerDraftSnapshots: ComposerDraftSnapshots = ComposerDraftSnapshots()
 
     override fun close() {
-        networkMonitor.close()
-        endpointRouter.close()
-        lastSeenStore.shutdown()
-        abortedSends.stop()
-        scope.cancel()
-        sseTransport.close()
-        terminalHttpClient.dispatcher.cancelAll()
-        terminalHttpClient.dispatcher.executorService.shutdown()
-        terminalHttpClient.connectionPool.evictAll()
-        imageLoader.shutdown()
-        session.close()
+        runCatching { networkMonitor.close() }
+        runCatching { endpointRouter.close() }
+        runCatching { lastSeenStore.shutdown() }
+        runCatching { abortedSends.stop() }
+        runCatching { scope.cancel() }
+        runCatching { sseTransport.close() }
+        runCatching { terminalHttpClient.dispatcher.cancelAll() }
+        runCatching { terminalHttpClient.dispatcher.executorService.shutdown() }
+        runCatching { terminalHttpClient.connectionPool.evictAll() }
+        runCatching { imageLoader.shutdown() }
+        runCatching { session.close() }
     }
 
     private companion object {
+        val nextInstanceId = AtomicLong(0L)
+
         const val BACKGROUND_EVICT_THRESHOLD_MS: Long = 30_000L
 
         /** Web `HappyThread` hub-settings cadence (`refetchInterval: 30_000`). */
@@ -642,6 +664,22 @@ class HubGraph(
         fun dirNameFor(hubUrl: String): String =
             hubUrl.replace(Regex("[^A-Za-z0-9._-]"), "_")
     }
+}
+
+/**
+ * Monotonic BOOTTIME clock that advances during deep sleep on Android devices
+ * ([SystemClock.elapsedRealtime]), while falling back to `System.nanoTime() / 1_000_000L`
+ * in plain JVM tests where the Android stub returns `0L` or throws.
+ */
+internal fun safeElapsedRealtimeMs(): Long =
+    safeElapsedRealtimeMs(SystemClock::elapsedRealtime, System::nanoTime)
+
+internal fun safeElapsedRealtimeMs(
+    elapsedRealtime: () -> Long,
+    nanoTime: () -> Long,
+): Long {
+    val boottime = runCatching { elapsedRealtime() }.getOrDefault(0L)
+    return if (boottime > 0L) boottime else nanoTime() / 1_000_000L
 }
 
 /**
@@ -677,8 +715,10 @@ class SessionTokenProvider(
     override suspend fun freshToken(forceRefresh: Boolean): String? {
         if (forceRefresh) {
             withContext(Dispatchers.IO) {
-                credentialStore.get(session.hubUrl)?.let { credentials ->
-                    credentialStore.set(credentials.copy(jwt = null, jwtObtainedAtMs = null))
+                runCatching {
+                    credentialStore.get(session.hubUrl)?.let { credentials ->
+                        credentialStore.set(credentials.copy(jwt = null, jwtObtainedAtMs = null))
+                    }
                 }
             }
             session.authenticator.clearCachedJwt()

@@ -3,9 +3,14 @@ package app.hapi.companion.ui.components
 import android.animation.ValueAnimator
 import android.content.Context
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -14,6 +19,7 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.InfiniteRepeatableSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -21,6 +27,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
@@ -34,8 +42,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 
 /**
@@ -56,6 +66,51 @@ internal object HapiMotion {
     val PageEasing: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
     const val PAGE_DURATION_MS = 320
 
+    /** Material 3 Expressive fast spatial spring (tactile press, switch travel, small controls). */
+    fun <T> expressiveSpatialFast(
+        reduced: Boolean = false,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> =
+        if (reduced) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = 0.6f,
+                stiffness = 800f,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    /** Material 3 Expressive default spatial spring (containers, toast settle-back, predictive pop scale). */
+    fun <T> expressiveSpatialDefault(
+        reduced: Boolean = false,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> =
+        if (reduced) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = 0.8f,
+                stiffness = 380f,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    /** Material 3 Expressive default effects spring (critically damped, zero overshoot for alpha/color). */
+    fun <T> expressiveEffectsDefault(
+        reduced: Boolean = false,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> =
+        if (reduced) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 1600f,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
     /** The push/pop slide; [reduced] makes the page arrive and leave in one frame. */
     fun pageOffsetSpec(reduced: Boolean = false): FiniteAnimationSpec<IntOffset> =
         if (reduced) snap() else tween(PAGE_DURATION_MS, easing = PageEasing)
@@ -68,13 +123,35 @@ internal object HapiMotion {
     fun pushExit(reduced: Boolean = false): ExitTransition =
         if (reduced) ExitTransition.None else slideOutHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
 
-    /** Pop: returning page glides back from one-third left; no opacity fade. */
-    fun popEnter(reduced: Boolean = false): EnterTransition =
-        if (reduced) EnterTransition.None else slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
+    /**
+     * Pop: returning page glides back from one-third left; no opacity fade.
+     * When [predictiveBack] is enabled, pairs the slide with a subtle 0.95 -> 1.0
+     * Material 3 Expressive spring scale-in.
+     */
+    fun popEnter(reduced: Boolean = false, predictiveBack: Boolean = false): EnterTransition = when {
+        reduced -> EnterTransition.None
+        predictiveBack -> slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) } +
+            scaleIn(
+                animationSpec = expressiveSpatialDefault(reduced = false),
+                initialScale = 0.95f,
+            )
+        else -> slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
+    }
 
-    /** Pop: dismissed page slides off to the right; no opacity fade. */
-    fun popExit(reduced: Boolean = false): ExitTransition =
-        if (reduced) ExitTransition.None else slideOutHorizontally(pageOffsetSpec()) { width -> width }
+    /**
+     * Pop: dismissed page slides off to the right; no opacity fade.
+     * When [predictiveBack] is enabled, pairs the slide with a subtle 1.0 -> 0.90
+     * Material 3 Expressive spring scale-out.
+     */
+    fun popExit(reduced: Boolean = false, predictiveBack: Boolean = false): ExitTransition = when {
+        reduced -> ExitTransition.None
+        predictiveBack -> slideOutHorizontally(pageOffsetSpec()) { width -> width } +
+            scaleOut(
+                animationSpec = expressiveSpatialDefault(reduced = false),
+                targetScale = 0.90f,
+            )
+        else -> slideOutHorizontally(pageOffsetSpec()) { width -> width }
+    }
 
     /** Brisk iOS-style scale spring for dialogs and anchored menus (no fade); instant when [reduced]. */
     fun popupScaleSpec(reduced: Boolean = false): FiniteAnimationSpec<Float> =
@@ -233,17 +310,74 @@ internal fun DisableDialogWindowAnimation() {
     }
 }
 
+internal const val DIALOG_BLUR_RADIUS_DP = 22
+internal const val DIALOG_BLUR_DIM_AMOUNT = 0.36f
+internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0.5f
+
 /**
- * The web's dialog overlay is `bg-black/50`; the platform's dialog window dims
- * what is behind it at 60%. Brings the dim to the web's half (2026-12-05, measured
- * against the web's shots: 127 over white there, 102 here). No-op under Robolectric
- * where no dialog window exists.
+ * Applies the dialog window scrim: on API 31+ when cross-window blur is
+ * enabled by the system, enables `FLAG_BLUR_BEHIND` with a 22dp blur radius
+ * and a softer `0.36f` dim so the blurred backdrop breathes through; otherwise
+ * falls back to the web's `0.5f` dim.
+ *
+ * Fully guarded with [runCatching] so Robolectric and quirky OEM window
+ * managers never throw.
  */
 @Composable
 internal fun WebDialogScrim() {
     val view = LocalView.current
+    val density = LocalDensity.current
+    val blurRadiusPx = remember(density) { with(density) { DIALOG_BLUR_RADIUS_DP.dp.roundToPx() } }
     SideEffect {
-        (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0.5f)
+        applyWebDialogScrim(view, blurRadiusPx)
+    }
+}
+
+internal fun applyWebDialogScrim(view: View, blurRadiusPx: Int) {
+    runCatching {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            applyWebDialogScrimApi31(window, view.context, blurRadiusPx)
+        } else {
+            window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+internal fun applyWebDialogScrimApi31(window: Window, context: Context, blurRadiusPx: Int) {
+    runCatching {
+        val windowManager = window.windowManager
+            ?: context.getSystemService(WindowManager::class.java)
+        val blurEnabled = windowManager?.isCrossWindowBlurEnabled == true
+        applyWindowScrimConfig(window, blurRadiusPx, blurEnabled)
+    }.onFailure {
+        runCatching { window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT) }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+internal fun applyWindowScrimConfig(
+    window: Window,
+    blurRadiusPx: Int,
+    crossWindowBlurEnabled: Boolean,
+) {
+    if (crossWindowBlurEnabled && blurRadiusPx > 0) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        val attrs = window.attributes
+        if (attrs != null) {
+            attrs.blurBehindRadius = blurRadiusPx
+            window.attributes = attrs
+        }
+        window.setDimAmount(DIALOG_BLUR_DIM_AMOUNT)
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        val attrs = window.attributes
+        if (attrs != null) {
+            attrs.blurBehindRadius = 0
+            window.attributes = attrs
+        }
+        window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
     }
 }
 

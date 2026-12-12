@@ -39,13 +39,16 @@ jobs:
         run: ./gradlew :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest
       - name: Build signed APK
         env:
-          HAPI_UPLOAD_KEYSTORE: ${{ secrets.HAPI_UPLOAD_KEYSTORE }}
+          HAPI_UPLOAD_KEYSTORE_BASE64: ${{ secrets.HAPI_UPLOAD_KEYSTORE_BASE64 }}
           HAPI_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEYSTORE_PASSWORD }}
           HAPI_UPLOAD_KEY_ALIAS: ${{ secrets.HAPI_UPLOAD_KEY_ALIAS }}
           HAPI_UPLOAD_KEY_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEY_PASSWORD }}
         run: |
-          test -n "$HAPI_UPLOAD_KEYSTORE" || { echo 'missing HAPI_UPLOAD_KEYSTORE secret'; exit 1; }
-          ./gradlew :app:assembleRelease \
+          test -n "$HAPI_UPLOAD_KEYSTORE_BASE64" || { echo 'missing HAPI_UPLOAD_KEYSTORE_BASE64 secret'; exit 1; }
+          ks="$RUNNER_TEMP/upload.keystore"
+          printf '%s' "$HAPI_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$ks"
+          trap 'rm -f "$ks"' EXIT
+          HAPI_UPLOAD_KEYSTORE="$ks" ./gradlew :app:assembleRelease \
             -PberryVersionName="${{ steps.ver.outputs.name }}" \
             -PberryVersionCode="${{ steps.ver.outputs.code }}"
       - name: Verify and stage

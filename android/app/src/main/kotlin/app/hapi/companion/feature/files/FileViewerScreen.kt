@@ -2,6 +2,10 @@ package app.hapi.companion.feature.files
 
 import android.annotation.SuppressLint
 import android.icu.text.BreakIterator
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -46,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +101,7 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -822,12 +828,68 @@ internal object HtmlPreviewPolicy {
 private fun blockedResourceResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
+/**
+ * [WebViewClient] for the sandboxed HTML file preview: enforces
+ * [HtmlPreviewPolicy] and handles WebView renderer termination gracefully so
+ * backgrounded renderer eviction never crashes the app process.
+ */
+internal class HtmlPreviewWebViewClient(
+    private val onProcessGone: () -> Unit = {},
+) : WebViewClient() {
+    private val notified = AtomicBoolean(false)
+
+    /**
+     * External links are intercepted; the preview is a dead-end
+     * by design (see [HtmlPreviewPolicy.blocksNavigation]) — a
+     * previewed page can never navigate the app away.
+     */
+    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+        HtmlPreviewPolicy.blocksNavigation(request?.url?.toString())
+
+    /** Every sub-resource passes the allowlist; anything else gets an empty body. */
+    override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?,
+    ): WebResourceResponse? =
+        if (HtmlPreviewPolicy.allowsResource(request?.url?.toString())) null
+        else blockedResourceResponse()
+
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        if (view != null) {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            runCatching { view.stopLoading() }
+            runCatching { view.destroy() }
+        }
+        if (notified.compareAndSet(false, true)) {
+            onProcessGone()
+        }
+        return true
+    }
+}
+
 @Suppress("DEPRECATION")
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun HtmlPreviewWebView(html: String, modifier: Modifier = Modifier) {
-    // Key the actual view to the source. Ordinary screen recompositions must not rerun scripts.
-    key(html) {
+    var recoveryAttempt by remember(html) { mutableIntStateOf(0) }
+    var degraded by remember(html) { mutableStateOf(false) }
+
+    if (degraded) {
+        Box(
+            modifier = modifier.clickable {
+                degraded = false
+                recoveryAttempt += 1
+            },
+        ) {
+            HintBlock(stringResource(R.string.files_viewer_read_failed))
+        }
+        return
+    }
+
+    // Key the actual view to the source + recovery generation. Ordinary screen
+    // recompositions must not rerun scripts, while renderer eviction cleanly
+    // mounts a replacement WebView once before degrading to a clickable fallback.
+    key(html, recoveryAttempt) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
@@ -858,26 +920,30 @@ private fun HtmlPreviewWebView(html: String, modifier: Modifier = Modifier) {
                         builtInZoomControls = true
                         displayZoomControls = false
                     }
-                    webViewClient = object : WebViewClient() {
-                        /**
-                         * External links are intercepted; the preview is a dead-end
-                         * by design (see [HtmlPreviewPolicy.blocksNavigation]) — a
-                         * previewed page can never navigate the app away.
-                         */
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
-                            HtmlPreviewPolicy.blocksNavigation(request?.url?.toString())
-
-                        /** Every sub-resource passes the allowlist; anything else gets an empty body. */
-                        override fun shouldInterceptRequest(
-                            view: WebView?, request: WebResourceRequest?,
-                        ): WebResourceResponse? =
-                            if (HtmlPreviewPolicy.allowsResource(request?.url?.toString())) null
-                            else blockedResourceResponse()
-                    }
+                    webViewClient = HtmlPreviewWebViewClient(
+                        onProcessGone = {
+                            val notify = {
+                                if (recoveryAttempt < 1) {
+                                    recoveryAttempt += 1
+                                } else {
+                                    degraded = true
+                                }
+                            }
+                            if (Looper.myLooper() == Looper.getMainLooper()) {
+                                notify()
+                            } else {
+                                Handler(Looper.getMainLooper()).post(notify)
+                            }
+                        },
+                    )
                     loadDataWithBaseURL("https://hapi-preview.invalid/", html, "text/html", "utf-8", null)
                 }
             },
-            onRelease = { view -> view.destroy() },
+            onRelease = { view ->
+                runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                runCatching { view.stopLoading() }
+                runCatching { view.destroy() }
+            },
         )
     }
 }

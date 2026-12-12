@@ -6,8 +6,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.ui.components.LocalReducedMotion
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AgentTextBlock
 import kotlin.math.abs
 import kotlin.test.Test
@@ -127,6 +130,62 @@ class StreamingProseBlocksTest {
         assertDp(0.dp, streamingSeamGap("- one\n- two", "After"))
         // Nothing to measure on an empty side.
         assertDp(0.dp, streamingSeamGap("", "After"))
+    }
+
+    // --------------------------------------------------- reasoning aurora bar --
+
+    @Test
+    fun `streaming reasoning card mounts its top aurora ribbon and unmounts it once settled`() {
+        val reasoning = AgentReasoningBlock(
+            id = "r-stream",
+            localId = null,
+            createdAt = 0,
+            invokedAt = null,
+            text = "Checking edge cases before emitting the patch.",
+            meta = null,
+        )
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false, oled = false) {
+                Surface {
+                    CompositionLocalProvider(
+                        LocalReducedMotion provides true,
+                        LocalStreamingBlocks provides setOf("r-stream"),
+                    ) {
+                        AgentReasoningBlockView(reasoning)
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(1, tagCount("reasoning-streaming-ribbon"))
+        // Toggling fold/expand fires haptic tick safely without crashing.
+        compose.onNodeWithTag("reasoning-toggle").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `settled reasoning card does not mount the streaming aurora ribbon`() {
+        val reasoning = AgentReasoningBlock(
+            id = "r-done",
+            localId = null,
+            createdAt = 0,
+            invokedAt = null,
+            text = "Finished thinking.",
+            meta = null,
+        )
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false, oled = false) {
+                Surface {
+                    CompositionLocalProvider(
+                        LocalStreamingBlocks provides emptySet(),
+                    ) {
+                        AgentReasoningBlockView(reasoning)
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(0, tagCount("reasoning-streaming-ribbon"))
     }
 
     private fun assertDp(expected: androidx.compose.ui.unit.Dp, actual: androidx.compose.ui.unit.Dp) {

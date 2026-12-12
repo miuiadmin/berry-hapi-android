@@ -1,13 +1,26 @@
 package app.hapi.companion.ui.markdown
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.rememberReducedMotion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -22,11 +35,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -37,6 +53,7 @@ import app.hapi.companion.feature.chat.ChatMedia
 import app.hapi.companion.ui.components.ZoomableImage
 import app.hapi.companion.ui.components.ZoomableImageContent
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.HrefPolicy
 import app.hapi.protocol.markdown.MarkdownFileAssets
@@ -596,15 +613,27 @@ private sealed interface WorkspaceImageState {
     data object Failed : WorkspaceImageState
 }
 
-/** The tonal box a picture occupies before anything of it has arrived. */
+/** The static rounded theme box a picture occupies before anything of it has arrived (no spinner/shimmer). */
 @Composable
 private fun WorkspaceImageBoxPlaceholder(modifier: Modifier) {
+    val colors = MaterialTheme.hapi
+    val shape = RoundedCornerShape(MarkdownImageRadius)
     Box(
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(MarkdownImageRadius))
-            .background(MaterialTheme.hapi.codeBackground),
-    )
+            .clip(shape)
+            .background(colors.codeBackground)
+            .border(0.5.dp, colors.divider, shape)
+            .testTag("md-image-loading"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = HapiIcons.Photo,
+            contentDescription = null,
+            tint = colors.hint.copy(alpha = 0.42f),
+            modifier = Modifier.size(24.dp),
+        )
+    }
 }
 
 /**
@@ -619,11 +648,13 @@ private fun WorkspaceImageLinkFallback(spec: MarkdownInlineImageSpec, modifier: 
     val label = spec.alt.ifBlank { markdownImageFileName(url = spec.url, alt = spec.alt) }
     val decision = HrefPolicy.classify(spec.url)
     val clickable = decision is HrefDecision.Allowed || decision is HrefDecision.ConfirmFirst
+    val shape = RoundedCornerShape(MarkdownImageRadius)
     Box(
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(MarkdownImageRadius))
+            .clip(shape)
             .background(colors.codeBackground)
+            .border(0.5.dp, colors.divider, shape)
             .then(if (clickable) Modifier.clickable { handler.onUrl(spec.url, decision) } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
@@ -637,10 +668,10 @@ private fun WorkspaceImageLinkFallback(spec: MarkdownInlineImageSpec, modifier: 
 }
 
 /**
- * The picture itself: Coil through [loader], a retry label when the load
- * fails, and — on the first frame that has the bitmap — the record of its
- * intrinsic shape in [aspects], so the next time this span is built its
- * placeholder is the picture's own shape.
+ * The picture itself: Coil through [loader], a static rounded theme placeholder
+ * while loading (zero spinning loading), a soft fade-in once decoded, a clear
+ * icon+retry fallback on error, and — on the first frame that has the bitmap —
+ * the record of its intrinsic shape in [aspects].
  */
 @Composable
 private fun MarkdownImageBox(
@@ -651,8 +682,11 @@ private fun MarkdownImageBox(
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.hapi
+    val tokens = MaterialTheme.hapiTokens
     val gallery = LocalMarkdownImageGallery.current
+    val reducedMotion = rememberReducedMotion()
     val openLabel = stringResource(R.string.chat_markdown_image_open)
+    val imageShape = RoundedCornerShape(MarkdownImageRadius)
     var attempt by remember(spec.id) { mutableStateOf(0) }
     key(attempt) {
         SubcomposeAsyncImage(
@@ -663,29 +697,73 @@ private fun MarkdownImageBox(
             modifier = modifier,
         ) {
             val loaded = painter.state as? AsyncImagePainter.State.Success
+            var revealed by remember(spec.id, attempt) { mutableStateOf(reducedMotion) }
             LaunchedEffect(spec.modelKey, loaded) {
-                if (loaded != null) aspects?.record(spec.modelKey, loaded.painter.intrinsicSize)
+                if (loaded != null) {
+                    aspects?.record(spec.modelKey, loaded.painter.intrinsicSize)
+                    revealed = true
+                }
             }
+            val imageAlpha by animateFloatAsState(
+                targetValue = if (revealed || reducedMotion) 1f else 0f,
+                animationSpec = if (reducedMotion) snap() else tween(durationMillis = 220),
+                label = "md-image-fade",
+            )
             when (painter.state) {
                 is AsyncImagePainter.State.Error -> Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(MarkdownImageRadius))
+                        .clip(imageShape)
                         .background(colors.codeBackground)
-                        .clickable { attempt += 1 },
+                        .border(0.5.dp, colors.divider, imageShape)
+                        .clickable { attempt += 1 }
+                        .padding(16.dp)
+                        .testTag("md-image-error"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = stringResource(R.string.chat_markdown_image_failed),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.hint,
-                        textAlign = TextAlign.Center,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = HapiIcons.Photo,
+                            contentDescription = null,
+                            tint = colors.hint.copy(alpha = 0.72f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.chat_markdown_image_failed),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.hint,
+                            textAlign = TextAlign.Center,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(tokens.subtleBg)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = HapiIcons.Refresh,
+                                contentDescription = null,
+                                tint = colors.link,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.berry_md_image_retry),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.link,
+                            )
+                        }
+                    }
                 }
                 is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(MarkdownImageRadius))
+                        .graphicsLayer { alpha = imageAlpha }
+                        .clip(imageShape)
                         // Only a picture that loaded is a preview trigger (the
                         // web disables its button until `onLoad` too).
                         .then(
@@ -693,12 +771,7 @@ private fun MarkdownImageBox(
                             else Modifier.clickable(onClickLabel = openLabel) { gallery.open(spec.id) },
                         ),
                 )
-                else -> Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(MarkdownImageRadius))
-                        .background(colors.codeBackground),
-                )
+                else -> WorkspaceImageBoxPlaceholder(modifier = Modifier.fillMaxSize())
             }
         }
     }
