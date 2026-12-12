@@ -1,6 +1,19 @@
 package app.hapi.companion.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -213,11 +226,73 @@ class HapiToastHostState(private val timer: HapiToastTimer = HapiToastTimer.Main
  * at most 384, 8 between them, the first shown on top. The caller places the
  * strip over everything else. With nothing up it draws nothing.
  */
+private class AnimatedToastSlot(
+    val toast: HapiToastUp,
+    val visibleState: MutableTransitionState<Boolean>,
+)
+
 @Composable
 fun HapiToastHost(state: HapiToastHostState, modifier: Modifier = Modifier) {
+    val reducedMotion = rememberReducedMotion()
     // Read in composition: what is up is a snapshot state, so the strip follows it.
-    val toasts = state.toasts
-    if (toasts.isEmpty()) return
+    val liveToasts = state.toasts
+    val slots = remember { mutableStateListOf<AnimatedToastSlot>() }
+
+    // Synchronize active + gracefully exiting slots so top toasts slide down
+    // smoothly on entry and slide back up out of the top edge on dismissal.
+    if (reducedMotion) {
+        if (slots.size != liveToasts.size || slots.indices.any { slots[it].toast != liveToasts[it] }) {
+            slots.clear()
+            liveToasts.forEach { toast ->
+                slots.add(AnimatedToastSlot(toast, MutableTransitionState(true)))
+            }
+        }
+    } else {
+        val liveById = liveToasts.associateBy { it.id }
+        // Update/replace existing live slots or mark removed ones for slide-up exit.
+        for (i in slots.indices) {
+            val slot = slots[i]
+            val incoming = liveById[slot.toast.id]
+            if (incoming == null) {
+                slot.visibleState.targetState = false
+            } else if (incoming != slot.toast) {
+                slots[i] = AnimatedToastSlot(incoming, MutableTransitionState(false).apply { targetState = true })
+            } else {
+                slot.visibleState.targetState = true
+            }
+        }
+        val existingIds = slots.mapTo(HashSet()) { it.toast.id }
+        liveToasts.forEach { incoming ->
+            if (incoming.id !in existingIds) {
+                slots.add(AnimatedToastSlot(incoming, MutableTransitionState(false).apply { targetState = true }))
+            }
+        }
+    }
+
+    // Prune slots once their slide-up exit animation finishes.
+    val finishedIds = slots.filter { !it.visibleState.currentState && !it.visibleState.targetState }.map { it.toast.id }
+    if (finishedIds.isNotEmpty()) {
+        LaunchedEffect(finishedIds) {
+            slots.removeAll { it.toast.id in finishedIds && !it.visibleState.currentState && !it.visibleState.targetState }
+        }
+    }
+
+    if (slots.isEmpty()) return
+    val enter = slideInVertically(
+        animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.80f, stiffness = 420f),
+        initialOffsetY = { -it - 48 },
+    ) + scaleIn(
+        animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.82f, stiffness = 440f),
+        initialScale = 0.94f,
+    ) + fadeIn(animationSpec = tween(durationMillis = 160))
+    val exit = slideOutVertically(
+        animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing),
+        targetOffsetY = { -it - 48 },
+    ) + scaleOut(
+        animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
+        targetScale = 0.95f,
+    ) + fadeOut(animationSpec = tween(durationMillis = 160))
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -229,8 +304,18 @@ fun HapiToastHost(state: HapiToastHostState, modifier: Modifier = Modifier) {
         // Keyed by the toast itself: one shown again under the same name takes the other's
         // place as a whole new toast, dragging nothing of its state with it (a drag left
         // half-done does not lift the one that replaced it).
-        for (toast in toasts) key(toast) {
-            HapiToast(toast, onDismiss = { state.dismissId(toast.id) })
+        for (slot in slots) key(slot.toast) {
+            if (reducedMotion) {
+                HapiToast(slot.toast, onDismiss = { state.dismissId(slot.toast.id) })
+            } else {
+                AnimatedVisibility(
+                    visibleState = slot.visibleState,
+                    enter = enter,
+                    exit = exit,
+                ) {
+                    HapiToast(slot.toast, onDismiss = { state.dismissId(slot.toast.id) })
+                }
+            }
         }
     }
 }

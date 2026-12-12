@@ -673,7 +673,7 @@ internal fun MultilineBotTextField(
 ) {
     val tokens = MaterialTheme.hapiTokens
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape
     val hairline = if (focused) tokens.link else tokens.border
     val textStyle = MaterialTheme.typography.bodyLarge
     Box(
@@ -732,12 +732,12 @@ private fun PickerSurface(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape)
             .clickable(enabled = enabled, role = Role.DropdownList, onClick = onClick)
             .testTag(tag),
-        shape = RoundedCornerShape(8.dp),
+        shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape,
         color = tokens.bg,
-        border = BorderStroke(1.dp, tokens.border),
+        border = BorderStroke(0.8.dp, tokens.border.copy(alpha = 0.8f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

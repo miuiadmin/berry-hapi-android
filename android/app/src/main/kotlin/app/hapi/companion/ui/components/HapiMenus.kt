@@ -298,16 +298,21 @@ private fun HapiMenuPopup(
         popupPositionProvider = provider,
     ) {
         CompositionLocalProvider(LocalPopupWindowOffset provides windowOffset.value) {
-            // iOS-style spring scale from the anchor edge; no opacity fade.
-            val scale = rememberIosPopupScale(initialScale = 0.92f)
+            // iOS-style directional spring slide + scale + opacity from the anchor edge.
+            val motion = rememberIosPopupMotion(
+                initialScale = 0.93f,
+                initialOffsetY = if (openedAbove.value) 14.dp else (-14).dp,
+            )
             val pivotY = if (openedAbove.value) 1f else 0f
             Box(Modifier.padding(MenuPopupShadowPad)) {
                 Box(Modifier.widthIn(max = maxWidth).width(IntrinsicSize.Max)) {
                     HapiMenuSurface(
                         kind,
                         modifier.graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
+                            scaleX = motion.scale
+                            scaleY = motion.scale
+                            translationY = motion.translationYPx
+                            alpha = motion.alpha
                             transformOrigin = TransformOrigin(0.5f, pivotY)
                         },
                     ) {
@@ -448,7 +453,7 @@ fun HapiMenuItem(
             val slotSize = HapiMenuDefaults.ItemSlot
             val chipSize = 30.dp
             val chipCorner = 9.dp
-            val chipBg = tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+            val chipBg = app.hapi.companion.ui.theme.BerrySurfaceSpec.iconChipFill(tokens)
             val hasIconContent = remember { booleanArrayOf(false) }
             Layout(
                 content = {
@@ -693,7 +698,7 @@ fun HapiActionMenuItem(
     val glyphTint = if (destructive) HapiPalette.red500 else tokens.fg.copy(alpha = 0.85f)
     val chipFill = when {
         destructive -> HapiPalette.red500.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
-        else -> tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+        else -> app.hapi.companion.ui.theme.BerrySurfaceSpec.iconChipFill(tokens)
     }
     Column(modifier.fillMaxWidth().let { if (enabled) it else it.alpha(0.5f) }) {
         Row(
@@ -771,7 +776,7 @@ fun HapiActionMenuRow(
     val glyphTint = if (destructive) HapiPalette.red500 else tokens.fg.copy(alpha = 0.85f)
     val chipFill = when {
         destructive -> HapiPalette.red500.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
-        else -> tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+        else -> app.hapi.companion.ui.theme.BerrySurfaceSpec.iconChipFill(tokens)
     }
     Row(
         modifier = modifier

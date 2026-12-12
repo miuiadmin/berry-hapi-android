@@ -86,6 +86,8 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
@@ -2939,13 +2941,36 @@ private fun SyncingTailPill(
     @androidx.annotation.StringRes label: Int = R.string.chat_syncing_latest_messages,
     tag: String = "chat-syncing-tail-pill",
 ) {
+    val tokens = MaterialTheme.hapiTokens
+    val motion = app.hapi.companion.ui.components.rememberIosPopupMotion(
+        initialScale = 0.92f,
+        initialOffsetY = (-24).dp,
+    )
+    val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
     Surface(
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
-        modifier = Modifier.testTag(tag),
+        shape = pillShape,
+        color = app.hapi.companion.ui.theme.BerrySurfaceSpec.elevatedSurface(tokens),
+        contentColor = tokens.fg,
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            app.hapi.companion.ui.theme.BerrySurfaceSpec.whisperRim(tokens),
+        ),
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = motion.scale
+                scaleY = motion.scale
+                translationY = motion.translationYPx
+                alpha = motion.alpha
+            }
+            .shadow(
+                elevation = 14.dp,
+                shape = pillShape,
+                clip = false,
+                ambientColor = app.hapi.companion.ui.theme.BerrySurfaceSpec.shadowAmbient(tokens),
+                spotColor = app.hapi.companion.ui.theme.BerrySurfaceSpec.shadowSpot(tokens),
+            )
+            .testTag(tag),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

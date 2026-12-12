@@ -47,7 +47,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -592,7 +591,7 @@ internal fun ChatTranscript(
         unseenWatermark = if (followsTail) null else createUnseenWatermark(state.blocks)
     }
     val unseenCount = remember(state.blocks, unseenWatermark) { countUnseenBlocks(state.blocks, unseenWatermark) }
-    var consumedJumpToken by rememberSaveable(state.sessionId) { mutableLongStateOf(0) }
+    var consumedJumpToken by readingState::consumedJumpGeneration
     var correctingTail by remember(state.sessionId) { mutableStateOf(false) }
     var correctingTarget by remember(state.sessionId) { mutableStateOf(false) }
     var correctingAnchor by remember(state.sessionId) { mutableStateOf(false) }
@@ -768,6 +767,7 @@ internal fun ChatTranscript(
                 firstVisibleIndex = listState.firstVisibleItemIndex,
                 firstContentAnchor = firstContentAnchor,
                 rowKeys = keys,
+                hasSavedAnchor = readingState.savedAnchorKey != null,
             )
         }.collect { report ->
             if (report.readRevision == null || !report.following || !report.atBottom || report.scrolling) {
@@ -781,6 +781,42 @@ internal fun ChatTranscript(
                 // A pre-correction measure must not be reported as painted or
                 // become an anchor for history/read tracking during entry.
                 if (report.following && !report.atBottom) return@collect
+                val savedKey = readingState.savedAnchorKey
+                if (savedKey != null) {
+                    val savedOffset = readingState.savedAnchorOffsetPx
+                    readingState.savedAnchorKey = null
+                    if (!followsTail && currentTargetId == null) {
+                        val targetIndex = report.rowKeys.indexOf(savedKey).takeIf { it >= 0 }
+                            ?: report.rowKeys.indexOf("tool-group:$savedKey")
+                        if (targetIndex >= 0) {
+                            val targetListIndex = targetIndex + 1
+                            val matchedKey = report.rowKeys[targetIndex]
+                            val currentItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == matchedKey }
+                            val alreadyInPlace = currentItem != null &&
+                                currentItem.index == targetListIndex &&
+                                abs(currentItem.offset - savedOffset) <= 1
+                            if (!alreadyInPlace) {
+                                correctingAnchor = true
+                                try {
+                                    listState.requestScrollToItem(targetListIndex, (-savedOffset).coerceAtLeast(0))
+                                    if (savedOffset > 0 && !listState.isScrollInProgress) {
+                                        withFrameNanos { }
+                                        if (!listState.isScrollInProgress) {
+                                            try {
+                                                listState.scrollBy(-savedOffset.toFloat())
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw cancelled
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    correctingAnchor = false
+                                }
+                                return@collect
+                            }
+                        }
+                    }
+                }
                 firstViewportReady = true
             }
             if (correctingAnchor) return@collect
@@ -904,6 +940,7 @@ internal fun ChatTranscript(
     LaunchedEffect(isDragged) {
         if (isDragged) {
             sawDrag = true
+            readingState.savedAnchorKey = null
             if (listState.canScrollForward) {
                 followsTail = false
             }
@@ -924,7 +961,10 @@ internal fun ChatTranscript(
     }
     LaunchedEffect(state.sessionId, jumpToken, targetMessageId != null) {
         if (targetMessageId != null) return@LaunchedEffect
-        if (jumpToken > 0 && jumpToken != consumedJumpToken) followsTail = true
+        if (jumpToken > 0 && jumpToken != consumedJumpToken) {
+            readingState.savedAnchorKey = null
+            followsTail = true
+        }
         // Tokens are scoped to the ViewModel; it may restart at zero after
         // process recreation. Rebase without treating zero as a jump.
         consumedJumpToken = jumpToken
@@ -1104,7 +1144,7 @@ internal fun ChatTranscript(
                 // history position). After entry the latch stays open: never
                 // blink the list on streaming, pagination, or layout changes.
                 if (firstViewportReady || !hasTimelineContent ||
-                    ((targetMessageId != null || !readingState.followsTail || !listState.canScrollForward) &&
+                    ((targetMessageId != null || (!readingState.followsTail && readingState.savedAnchorKey == null) || !listState.canScrollForward) &&
                         renderedHistoryVersion == state.historyVersion && renderedMessagesVersion == state.messagesVersion &&
                         layoutMatchesTranscript(listState.layoutInfo, rows, waitingItemKey))
                 ) drawContent()
@@ -1663,6 +1703,7 @@ private data class LayoutReport(
     val firstVisibleIndex: Int,
     val firstContentAnchor: TranscriptContentAnchor?,
     val rowKeys: List<String>,
+    val hasSavedAnchor: Boolean = false,
 )
 
 private data class LocateRow(val index: Int, val key: String, val memberId: String?)

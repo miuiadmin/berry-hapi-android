@@ -95,37 +95,39 @@ class HapiExpressiveEffectsTest {
     }
 
     @Test
-    fun `dialog scrim never darkens the background and enables window blur only when supported`() {
+    fun `dialog scrim never darkens or blurs the background so no layering seam appears`() {
         val window = compose.activity.window
         compose.runOnUiThread {
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             applyWindowScrimConfig(window, blurRadiusPx = 66, crossWindowBlurEnabled = true)
         }
-        assertTrue(
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0,
-            "FLAG_BLUR_BEHIND must be set when cross-window blur is enabled",
+        assertEquals(
+            0,
+            window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+            "FLAG_BLUR_BEHIND must stay cleared so no cross-window blur band appears over bottom bars",
         )
         assertEquals(
             0,
             window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND,
             "FLAG_DIM_BEHIND must stay cleared so dialog backdrop is never darkened",
         )
-        assertEquals(66, window.attributes.blurBehindRadius)
+        assertEquals(0, window.attributes.blurBehindRadius)
         assertEquals(0f, window.attributes.dimAmount)
 
         compose.runOnUiThread {
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            applyWindowScrimConfig(window, blurRadiusPx = 66, crossWindowBlurEnabled = false)
+            applyWindowScrimConfig(window, blurRadiusPx = 0, crossWindowBlurEnabled = false)
         }
         assertEquals(
             0,
             window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
-            "FLAG_BLUR_BEHIND must be cleared when cross-window blur is disabled",
+            "FLAG_BLUR_BEHIND must stay cleared",
         )
         assertEquals(
             0,
             window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND,
-            "FLAG_DIM_BEHIND must stay cleared when blur is disabled too",
+            "FLAG_DIM_BEHIND must stay cleared",
         )
         assertEquals(0f, window.attributes.dimAmount)
     }

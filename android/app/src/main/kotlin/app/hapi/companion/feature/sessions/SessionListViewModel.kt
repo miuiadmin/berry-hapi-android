@@ -552,6 +552,13 @@ const val CONNECTION_REVEAL_MS: Long = 2_000
  * stores. Navigation hosts it behind a per-hub lifecycle holder built from
  * `HubGraph`; the screen calls [start]/[stop] with its composition.
  */
+/** In-memory scroll memory for [SessionListScreen] surviving HOME -> CHAT -> HOME on the root store owner. */
+internal data class SavedSessionListScroll(
+    val index: Int,
+    val offset: Int,
+    val anchors: List<Pair<Any, Int>>,
+)
+
 /** One list-owned fork request, retained while tapping confirm or refreshing a stale boundary. */
 internal data class SessionListForkUi(
     val sessionId: String,
@@ -672,6 +679,8 @@ class SessionListViewModel(
      * record that may be erased) and [nowMillis] for everything that only *ages*.
      */
     fun hubNowMillis(): Long? = hubNowMs()
+
+    internal var savedScroll: SavedSessionListScroll? = null
 
     private val machineFilter = MutableStateFlow<String?>(null)
     private val statusFilter = MutableStateFlow(SessionListStatus.All)

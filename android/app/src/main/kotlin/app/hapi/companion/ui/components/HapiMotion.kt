@@ -15,6 +15,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.InfiniteRepeatableSpec
 import androidx.compose.animation.core.LinearEasing
@@ -286,15 +287,16 @@ internal fun DisableDialogWindowAnimation() {
     }
 }
 
-internal const val DIALOG_BLUR_RADIUS_DP = 22
+internal const val DIALOG_BLUR_RADIUS_DP = 0
 internal const val DIALOG_BLUR_DIM_AMOUNT = 0f
 internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0f
 
 /**
- * Configures the dialog backdrop without darkening the underlying screen:
- * always clears `FLAG_DIM_BEHIND` and sets `dimAmount = 0f`, and on API 31+
- * keeps subtle cross-window blur when supported by the system so centered
- * dialogs stand out cleanly over a bright backdrop.
+ * Configures the dialog backdrop cleanly without darkening or cross-window
+ * blurring the underlying screen: always clears both `FLAG_DIM_BEHIND`
+ * (`dimAmount = 0f`) and `FLAG_BLUR_BEHIND` (`blurBehindRadius = 0`) so
+ * floating dialogs cast a pure diffuse shadow with zero bottom blur layering
+ * seams across navigation bar / IME boundaries.
  *
  * Fully guarded with [runCatching] so Robolectric and quirky OEM window
  * managers never throw.
@@ -302,10 +304,8 @@ internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0f
 @Composable
 internal fun WebDialogScrim() {
     val view = LocalView.current
-    val density = LocalDensity.current
-    val blurRadiusPx = remember(density) { with(density) { DIALOG_BLUR_RADIUS_DP.dp.roundToPx() } }
     SideEffect {
-        applyWebDialogScrim(view, blurRadiusPx)
+        applyWebDialogScrim(view, blurRadiusPx = 0)
     }
 }
 
@@ -324,13 +324,11 @@ internal fun applyWebDialogScrim(view: View, blurRadiusPx: Int) {
 @RequiresApi(Build.VERSION_CODES.S)
 internal fun applyWebDialogScrimApi31(window: Window, context: Context, blurRadiusPx: Int) {
     runCatching {
-        val windowManager = window.windowManager
-            ?: context.getSystemService(WindowManager::class.java)
-        val blurEnabled = windowManager?.isCrossWindowBlurEnabled == true
-        applyWindowScrimConfig(window, blurRadiusPx, blurEnabled)
+        applyWindowScrimConfig(window, blurRadiusPx = 0, crossWindowBlurEnabled = false)
     }.onFailure {
         runCatching {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
         }
     }
@@ -343,29 +341,18 @@ internal fun applyWindowScrimConfig(
     crossWindowBlurEnabled: Boolean,
 ) {
     window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-    if (crossWindowBlurEnabled && blurRadiusPx > 0) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        val attrs = window.attributes
-        if (attrs != null) {
-            attrs.blurBehindRadius = blurRadiusPx
-            window.attributes = attrs
-        }
-        window.setDimAmount(DIALOG_BLUR_DIM_AMOUNT)
-    } else {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        val attrs = window.attributes
-        if (attrs != null) {
-            attrs.blurBehindRadius = 0
-            window.attributes = attrs
-        }
-        window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
+    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+    val attrs = window.attributes
+    if (attrs != null) {
+        attrs.blurBehindRadius = 0
+        window.attributes = attrs
     }
+    window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
 }
 
 /**
- * Springs a dialog or popup from [initialScale] to `1f` on first composition,
- * with full opacity throughout (no fade). Under reduced motion the popup is
- * simply at its full size from the first frame.
+ * Springs a dialog or popup from [initialScale] to `1f` on first composition.
+ * Under reduced motion the popup is simply at its full size from the first frame.
  */
 @Composable
 internal fun rememberIosPopupScale(initialScale: Float = 0.92f): Float {
@@ -379,4 +366,45 @@ internal fun rememberIosPopupScale(initialScale: Float = 0.92f): Float {
         label = "ios-popup-scale",
     )
     return scale
+}
+
+internal data class IosPopupMotion(
+    val scale: Float,
+    val translationYPx: Float,
+    val alpha: Float,
+)
+
+/**
+ * Smooth iOS-style floating overlay entrance: vertical slide from the anchor
+ * edge ([initialOffsetY] → `0.dp`) paired with a gentle spring scale and fast
+ * opacity settle so popups glide in organically instead of snapping.
+ */
+@Composable
+internal fun rememberIosPopupMotion(
+    initialScale: Float = 0.93f,
+    initialOffsetY: androidx.compose.ui.unit.Dp = (-14).dp,
+): IosPopupMotion {
+    val reduced = rememberReducedMotion()
+    if (reduced) return IosPopupMotion(scale = 1f, translationYPx = 0f, alpha = 1f)
+    val density = LocalDensity.current
+    val startOffsetPx = remember(density, initialOffsetY) { with(density) { initialOffsetY.toPx() } }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val springSpec = app.hapi.companion.ui.theme.BerrySurfaceSpec.iosOverlaySpring<Float>()
+    val scale by animateFloatAsState(
+        targetValue = if (shown) 1f else initialScale,
+        animationSpec = springSpec,
+        label = "ios-popup-motion-scale",
+    )
+    val translationYPx by animateFloatAsState(
+        targetValue = if (shown) 0f else startOffsetPx,
+        animationSpec = springSpec,
+        label = "ios-popup-motion-y",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "ios-popup-motion-alpha",
+    )
+    return IosPopupMotion(scale = scale, translationYPx = translationYPx, alpha = alpha)
 }

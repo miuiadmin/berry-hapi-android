@@ -96,7 +96,7 @@ fun HapiTextField(
     size: HapiTextFieldSize = HapiTextFieldSize.Field,
     focusRing: Boolean = false,
     ringKeepsBorder: Boolean = false,
-    cornerRadius: Dp = 8.dp,
+    cornerRadius: Dp = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlCorner,
     keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
 ) {
     val tokens = MaterialTheme.hapiTokens

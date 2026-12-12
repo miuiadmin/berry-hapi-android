@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -78,10 +79,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.HapiIcons
-import app.hapi.companion.ui.components.HapiPageHeader
 import app.hapi.companion.ui.components.HapiSwitch
 import app.hapi.companion.ui.components.HapiTextField
 import app.hapi.companion.ui.components.HapiTextFieldSize
+import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.companion.ui.theme.hapiTokens
 
@@ -97,15 +98,14 @@ import app.hapi.companion.ui.theme.hapiTokens
 internal val LocalWideSettings = staticCompositionLocalOf { false }
 
 /**
- * One settings page: the [SettingsHeader] over the web's content column —
- * 12px in on the left, 10px on the right, 16px above and below, 20px between
- * its blocks (`max-w-[720px] space-y-5 pl-3 pr-[10px] py-4`).
+ * One settings page: the [SettingsHeader] over a soft grouped canvas
+ * ([BerrySurfaceSpec.groupedCanvas]) with `16.dp` horizontal padding and
+ * `20.dp` between blocks.
  *
  * The page's title is its heading wherever the layout puts it: the header's own
- * on a phone ([SettingsHeader] → [HapiPageHeader]), this column's first line in
- * the wide settings hub, which has no per-page header. It is drawn once either
- * way — dropping the `wide` test on this line would print the title twice under
- * the header.
+ * on a phone ([SettingsHeader]), this column's first line in the wide settings
+ * hub, which has no per-page header. It is drawn once either way — dropping the
+ * `wide` test on this line would print the title twice under the header.
  */
 @Composable
 internal fun SettingsPage(
@@ -117,7 +117,12 @@ internal fun SettingsPage(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val wide = LocalWideSettings.current
-    Column(modifier.fillMaxSize().background(tokens.bg).then(if (wide) Modifier else Modifier.navigationBarsPadding())) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(BerrySurfaceSpec.groupedCanvas(tokens))
+            .then(if (wide) Modifier else Modifier.navigationBarsPadding()),
+    ) {
         if (!wide) SettingsHeader(title, onBack)
         Column(
             modifier = Modifier
@@ -127,7 +132,7 @@ internal fun SettingsPage(
                 .weight(1f)
                 .testTag("settings-page-scroll")
                 .verticalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 10.dp, top = 16.dp, bottom = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (wide) SettingsPageTitle(title)
@@ -140,7 +145,7 @@ internal fun SettingsPage(
 /**
  * The wide hub's page title: the web's `text-lg` line, and the page's heading
  * (`markdown-text.tsx`'s `h1` order — a reader can jump to where the page
- * starts). The phone layout's title is a heading too, through [HapiPageHeader],
+ * starts). The phone layout's title is a heading too, through [SettingsHeader],
  * so a page reads the same whichever layout draws it.
  */
 @Composable
@@ -154,14 +159,82 @@ internal fun SettingsPageTitle(title: String) {
 }
 
 /**
- * The web's settings header — [HapiPageHeader] with the settings pages' own
- * title (18/28 semibold): a 56px row with 12px of padding, a 32px round back
- * button with a 20px chevron in the hint color, the title 8px after it, over a
- * hairline (`border-b`, `p-3`, `gap-2`).
+ * Floating circular back button (`44.dp` [CircleShape]) used on the settings
+ * hub and phone settings subpages, carrying a soft diffuse shadow, whisper rim,
+ * and accessible back semantics.
  */
 @Composable
-internal fun SettingsHeader(title: String, onBack: (() -> Unit)?) =
-    HapiPageHeader(title, onBack, tag = "settings-header")
+internal fun SettingsFloatingBackButton(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    val backLabel = stringResource(R.string.settings_back)
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .shadow(
+                elevation = 6.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = BerrySurfaceSpec.shadowAmbient(tokens),
+                spotColor = BerrySurfaceSpec.shadowSpot(tokens),
+            )
+            .clip(CircleShape)
+            .background(tokens.dialogBg)
+            .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), CircleShape)
+            .clickable(onClick = onBack)
+            .semantics(mergeDescendants = true) {
+                contentDescription = backLabel
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = HapiIcons.SessionBack,
+            contentDescription = null,
+            tint = tokens.fg,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/**
+ * Phone settings subpage header: floating circular `<` back button beside a
+ * clear page title over the grouped canvas, with no hard bottom hairline.
+ */
+@Composable
+internal fun SettingsHeader(title: String, onBack: (() -> Unit)?) {
+    val tokens = MaterialTheme.hapiTokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(BerrySurfaceSpec.groupedCanvas(tokens))
+            .statusBarsPadding()
+            .testTag("settings-header")
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (onBack != null) {
+            SettingsFloatingBackButton(onBack = onBack)
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 18.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = tokens.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
+        )
+    }
+}
 
 /** The line a page opens with (`text-sm text-[var(--app-hint)]`). */
 @Composable
@@ -266,9 +339,9 @@ internal fun SettingsIndexDivider() {
 // -------------------------------------------------------------- the parts --
 
 /**
- * A block of a page: its title at 16/24 semibold, 8px above a card
- * (`SettingsSection`). With [titleTrailing] the title shares its row with
- * something at the end (`mb-2 flex items-center justify-between gap-2`).
+ * A block of a page: a quiet `13.sp` medium hint title inset `10.dp` above a
+ * rounded grouped [SettingsCard]. With [titleTrailing] the title shares its row
+ * with something at the end.
  */
 @Composable
 internal fun SettingsSection(
@@ -279,38 +352,47 @@ internal fun SettingsSection(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+    val titleStyle = MaterialTheme.typography.labelMedium.copy(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+    )
     Column(modifier) {
         if (title != null && titleTrailing != null) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(text = title, style = titleStyle, color = tokens.fg, modifier = Modifier.weight(1f))
+                Text(text = title, style = titleStyle, color = tokens.hint, modifier = Modifier.weight(1f))
                 titleTrailing()
             }
         } else if (title != null) {
-            Text(text = title, style = titleStyle, color = tokens.fg, modifier = Modifier.padding(bottom = 8.dp))
+            Text(
+                text = title,
+                style = titleStyle,
+                color = tokens.hint,
+                modifier = Modifier.padding(start = 10.dp, bottom = 8.dp),
+            )
         }
         if (description != null) {
-            SettingsDescription(description, Modifier.padding(bottom = 8.dp))
+            SettingsDescription(description, Modifier.padding(start = 10.dp, bottom = 8.dp))
         }
         SettingsCard { content() }
     }
 }
 
 /**
- * The card of a section on its own: the canvas with a hairline border, 12px
- * corners and a soft shadow (`rounded-xl border border-[var(--app-border)]
- * bg-[var(--app-bg)] shadow-sm`). The usage page's tiles use the same
- * surface with 8px corners ([radius]). The hairline is part of the web's
- * box — its first row starts a pixel inside it — so it is laid out here too.
+ * The card of a section on its own: an elevated [BerrySurfaceSpec.CardCorner]
+ * (`24.dp`) surface filled with `tokens.dialogBg` and framed by a whisper-thin
+ * `0.5.dp` [BerrySurfaceSpec.whisperRim] stroke.
  */
 @Composable
 internal fun SettingsCard(
     modifier: Modifier = Modifier,
-    radius: Dp = 12.dp,
+    radius: Dp = BerrySurfaceSpec.CardCorner,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.hapiTokens
@@ -318,12 +400,9 @@ internal fun SettingsCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            // `shadow-sm` is lighter than Material's 1dp shadow: this is that shadow at [CARD_SHADOW] strength.
-            .shadow(1.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = CARD_SHADOW), spotColor = Color.Black.copy(alpha = CARD_SHADOW))
             .clip(shape)
-            .background(tokens.bg)
-            .border(1.dp, tokens.border, shape)
-            .padding(1.dp),
+            .background(tokens.dialogBg)
+            .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), shape),
     ) { content() }
 }
 
@@ -468,10 +547,10 @@ internal fun SettingsMeter(
     }
 }
 
-/** The hairline between two rows of a card (`divide-y divide-[var(--app-divider)]`). */
+/** The hairline between two rows of a card. */
 @Composable
 internal fun SettingsDivider() {
-    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.hapiTokens.divider)
+    HorizontalDivider(thickness = 0.5.dp, color = BerrySurfaceSpec.insetDivider(MaterialTheme.hapiTokens))
 }
 
 /** The label of a row or a field: `text-sm font-medium` in the foreground. */

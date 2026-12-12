@@ -79,7 +79,7 @@ fun AttachmentPickerSheet(
 @Composable
 private fun PickerRow(icon: ImageVector, label: String, onClick: () -> Unit, detail: String? = null) {
     val tokens = MaterialTheme.hapiTokens
-    val chipFill = tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+    val chipFill = app.hapi.companion.ui.theme.BerrySurfaceSpec.iconChipFill(tokens)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier

@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.theme.hapiTokens
 
 /** Visual weight of a [ChatActionButton]. */
 enum class ChatActionProminence {
@@ -86,12 +87,12 @@ fun ChatActionButton(
             enabled = enabled,
             shape = ChatActionShape,
             contentPadding = ChatActionPadding,
-            border = BorderStroke(1.dp, MaterialTheme.hapi.divider),
+            border = BorderStroke(0.5.dp, app.hapi.companion.ui.theme.BerrySurfaceSpec.whisperRim(MaterialTheme.hapiTokens)),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
             interactionSource = interactionSource,
         ) { ProvideTextStyle(textStyle) { content() } }
     }
 }
 
-private val ChatActionShape = RoundedCornerShape(10.dp)
+private val ChatActionShape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape
 private val ChatActionPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)

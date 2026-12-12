@@ -80,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -299,6 +300,29 @@ fun SessionListScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val botListState by viewModel.botListState.collectAsState()
+    val initialScroll = remember(viewModel) { viewModel.savedScroll }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScroll?.index ?: 0,
+        initialFirstVisibleItemScrollOffset = initialScroll?.offset ?: 0,
+    )
+    var navigatingToChat by remember { mutableStateOf(false) }
+    val saveCurrentScroll = {
+        Snapshot.withoutReadObservation {
+            val anchors = anchorSnapshot(listState.layoutInfo).anchors
+            if (anchors.isNotEmpty() || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                viewModel.savedScroll = SavedSessionListScroll(
+                    index = listState.firstVisibleItemIndex,
+                    offset = listState.firstVisibleItemScrollOffset,
+                    anchors = anchors,
+                )
+            }
+        }
+    }
+    LaunchedEffect(navigatingToChat) {
+        if (!navigatingToChat) return@LaunchedEffect
+        delay(600L)
+        navigatingToChat = false
+    }
     val (returningSessionId, markReturningSession) = rememberReturningSessionHighlight(
         selectedSessionId = state.selectedSessionId,
     )
@@ -362,6 +386,7 @@ fun SessionListScreen(
                 // P6s: the list polls by itself only while the process is in front of the operator, and coming
                 // back is the one moment worth a silent catch-up read (web's `visibilitychange` resync).
                 Lifecycle.Event.ON_RESUME -> {
+                    navigatingToChat = false
                     viewModel.refreshTimeZone()
                     viewModel.onForeground()
                 }
@@ -454,6 +479,8 @@ fun SessionListScreen(
     // Reopen may hand back a superseding id — open whatever the hub returned.
     LaunchedEffect(viewModel) {
         viewModel.reopened.collect { sessionId ->
+            saveCurrentScroll()
+            navigatingToChat = true
             markReturningSession(sessionId)
             viewModel.onSessionOpened(sessionId)
             onOpenSession(sessionId, null)
@@ -544,6 +571,8 @@ fun SessionListScreen(
                                     BotsSection(
                                         state = botListState,
                                         onOpenSession = { sessionId ->
+                                            saveCurrentScroll()
+                                            navigatingToChat = true
                                             markReturningSession(sessionId)
                                             viewModel.onSessionOpened(sessionId)
                                             onOpenSession(sessionId, null)
@@ -640,6 +669,8 @@ fun SessionListScreen(
                                     BotsSection(
                                         state = botListState,
                                         onOpenSession = { sessionId ->
+                                            saveCurrentScroll()
+                                            navigatingToChat = true
                                             markReturningSession(sessionId)
                                             viewModel.onSessionOpened(sessionId)
                                             onOpenSession(sessionId, null)
@@ -658,6 +689,8 @@ fun SessionListScreen(
                                 null
                             },
                             onOpen = { sessionId, target ->
+                                saveCurrentScroll()
+                                navigatingToChat = true
                                 markReturningSession(sessionId)
                                 viewModel.onSessionOpened(sessionId)
                                 onOpenSession(sessionId, target)
@@ -699,6 +732,12 @@ fun SessionListScreen(
                             // `handleCopyPath`); the button marks the copy with a check.
                             onCopyGroupPath = { directory -> clipboard.setText(AnnotatedString(directory)) },
                             onNewSessionInGroup = onNewSessionInGroup,
+                            listState = listState,
+                            restoredAnchors = initialScroll?.anchors,
+                            onSaveScroll = { idx, off, anchors ->
+                                viewModel.savedScroll = SavedSessionListScroll(idx, off, anchors)
+                            },
+                            suppressScrollCorrection = navigatingToChat,
                         )
                     }
                 }
@@ -1728,6 +1767,12 @@ internal fun SessionRows(
     claimClockNow: () -> Long? = { null },
     /** The list's scroll state, kept here so the anchor can read and move it. */
     listState: LazyListState = rememberLazyListState(),
+    /** Anchor snapshot captured before leaving the list, used to restore exact pixel position on return. */
+    restoredAnchors: List<Pair<Any, Int>>? = null,
+    /** Persists the current scroll position and visible anchors on dispose. */
+    onSaveScroll: ((index: Int, offset: Int, anchors: List<Pair<Any, Int>>) -> Unit)? = null,
+    /** True while navigating away to a chat so exit-transition state churn never fights scroll. */
+    suppressScrollCorrection: Boolean = false,
 ) {
     val tick = if (nowMs == null) rememberMinuteNow(clockNow) else null
     val now = nowMs ?: tick?.value ?: 0L
@@ -1782,6 +1827,38 @@ internal fun SessionRows(
             botsCount = botsCount,
         )
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnSaveScroll by rememberUpdatedState(onSaveScroll)
+    val latestSuppressScrollCorrection by rememberUpdatedState(suppressScrollCorrection)
+    DisposableEffect(listState) {
+        onDispose {
+            if (latestSuppressScrollCorrection) return@onDispose
+            val save = latestOnSaveScroll ?: return@onDispose
+            Snapshot.withoutReadObservation {
+                val anchors = anchorSnapshot(listState.layoutInfo).anchors
+                if (anchors.isNotEmpty() || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    save(
+                        listState.firstVisibleItemIndex,
+                        listState.firstVisibleItemScrollOffset,
+                        anchors,
+                    )
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        val anchors = restoredAnchors
+        if (anchors.isNullOrEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        if (listState.layoutInfo.visibleItemsInfo.isEmpty()) {
+            withFrameNanos { }
+        }
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        val correction = anchorScrollCorrection(anchors, listState.layoutInfo.visibleItemsInfo)
+        if (correction != null && correction != 0f) {
+            listState.scrollBy(correction)
+        }
+    }
     var anchoredStructure by remember { mutableStateOf<String?>(null) }
     var pendingAnchor by remember { mutableStateOf<ListAnchorSnapshot?>(null) }
     var skipNextAnchorCorrection by remember { mutableStateOf(false) }
@@ -1792,9 +1869,14 @@ internal fun SessionRows(
     var foldRestoreTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var foldRestoreSeq by remember { mutableStateOf(0) }
     if (structure != anchoredStructure) {
+        val hadPrevious = anchoredStructure != null
         anchoredStructure = structure
-        if (skipNextAnchorCorrection) {
+        if (!hadPrevious) {
+            pendingAnchor = null
+        } else if (skipNextAnchorCorrection) {
             skipNextAnchorCorrection = false
+            pendingAnchor = null
+        } else if (suppressScrollCorrection) {
             pendingAnchor = null
         } else {
             // Read without observation: a plain read of `layoutInfo` in
@@ -1825,6 +1907,9 @@ internal fun SessionRows(
         withFrameNanos { }
         withFrameNanos { }
         if (listState.isScrollInProgress) return@LaunchedEffect
+        if (latestSuppressScrollCorrection || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            return@LaunchedEffect
+        }
         val correction = anchorScrollCorrection(snapshot.anchors, listState.layoutInfo.visibleItemsInfo)
         if (correction != null && correction != 0f) listState.scrollBy(correction)
     }

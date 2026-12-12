@@ -130,15 +130,17 @@ fun HapiAlertDialog(
     Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         DisableDialogWindowAnimation()
         WebDialogScrim()
-        val scale = rememberIosPopupScale(initialScale = 0.94f)
+        val motion = rememberIosPopupMotion(initialScale = 0.94f, initialOffsetY = 12.dp)
         Surface(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = edgeInset, vertical = 24.dp)
                 .widthIn(max = 512.dp)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = motion.scale
+                    scaleY = motion.scale
+                    translationY = motion.translationYPx
+                    alpha = motion.alpha
                 }
                 .shadow(
                     elevation = 24.dp,
