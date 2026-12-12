@@ -65,7 +65,10 @@ import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.markdown.MarkdownMetrics
 import app.hapi.companion.ui.markdown.MarkdownStreaming
 import app.hapi.companion.ui.markdown.headingMetrics
+import app.hapi.companion.ui.markdown.markdownReadingBodyStyle
+import app.hapi.companion.ui.markdown.stabilizeStreamingMarkdown
 import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.LocalHapiTypeStyles
 import app.hapi.protocol.markdown.MarkdownTransforms
 import app.hapi.protocol.markdown.MathBlockNode
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -297,39 +300,49 @@ fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
     val unclosedFence = remember(tailChunk?.text, streaming) {
         streaming && tailChunk != null && MarkdownTransforms.hasUnclosedTrailingFence(tailChunk.text)
     }
+    val typeStyles = LocalHapiTypeStyles.current
+    val readingTypeStyles = remember(typeStyles) {
+        typeStyles.copy(body = markdownReadingBodyStyle(typeStyles.body))
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         if (displayMarkdown.isNotEmpty() || footerSummary == null) {
             // The assistant's prose is the reader's to select and copy in part
             // (web `markdown-text`, an ordinary selectable body): links keep
             // their own taps inside it, and nothing outside it is wrapped.
-            SelectionContainer(modifier = Modifier.testTag("agent-text-selectable")) {
-                Column(Modifier.fillMaxWidth()) {
-                    chunks.forEachIndexed { index, chunk ->
-                        if (index > 0) {
-                            // The split took the blank line between two blocks with
-                            // it; the seam puts the same gap back, so the message
-                            // lays out exactly as it would have unsplit.
-                            val gap = remember(chunks[index - 1].text, chunk.text) {
-                                streamingSeamGap(chunks[index - 1].text, chunk.text)
+            CompositionLocalProvider(LocalHapiTypeStyles provides readingTypeStyles) {
+                SelectionContainer(modifier = Modifier.testTag("agent-text-selectable")) {
+                    Column(Modifier.fillMaxWidth()) {
+                        chunks.forEachIndexed { index, chunk ->
+                            if (index > 0) {
+                                // The split took the blank line between two blocks with
+                                // it; the seam puts the same gap back, so the message
+                                // lays out exactly as it would have unsplit.
+                                val gap = remember(chunks[index - 1].text, chunk.text) {
+                                    streamingSeamGap(chunks[index - 1].text, chunk.text)
+                                }
+                                Spacer(Modifier.height(gap).fillMaxWidth().testTag("agent-text-seam-$index"))
                             }
-                            Spacer(Modifier.height(gap).fillMaxWidth().testTag("agent-text-seam-$index"))
-                        }
-                        // Only the tail is live: a finished block is settled text,
-                        // and telling the mermaid pass otherwise would make it wait
-                        // for a closer that has already arrived.
-                        CompositionLocalProvider(
-                            LocalMarkdownStreaming provides MarkdownStreaming(
-                                isStreaming = streaming && chunk.isTail,
-                                hasUnclosedFence = unclosedFence && chunk.isTail,
-                            ),
-                        ) {
-                            key(index) {
-                                Markdown(
-                                    text = chunk.text,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag(if (chunk.isTail) "agent-text-tail" else "agent-text-block-$index"),
-                                )
+                            val isLiveTail = streaming && chunk.isTail
+                            val chunkMarkdown = remember(chunk.text, isLiveTail) {
+                                stabilizeStreamingMarkdown(chunk.text, streaming = isLiveTail)
+                            }
+                            // Only the tail is live: a finished block is settled text,
+                            // and telling the mermaid pass otherwise would make it wait
+                            // for a closer that has already arrived.
+                            CompositionLocalProvider(
+                                LocalMarkdownStreaming provides MarkdownStreaming(
+                                    isStreaming = isLiveTail,
+                                    hasUnclosedFence = unclosedFence && chunk.isTail,
+                                ),
+                            ) {
+                                key(index) {
+                                    Markdown(
+                                        text = chunkMarkdown,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag(if (chunk.isTail) "agent-text-tail" else "agent-text-block-$index"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -613,17 +626,26 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
                             .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
                     ) {
                         // The same live-tail rules as prose (P7a): a fence this card
-                        // is still writing waits at its source for its closer.
+                        // is still writing waits at its source for its closer, and
+                        // incomplete streaming syntax at the tail is stabilized.
                         val unclosedFence = remember(block.text, streaming) {
                             streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
                         }
+                        val reasoningMarkdown = remember(block.text, streaming) {
+                            stabilizeStreamingMarkdown(block.text, streaming = streaming)
+                        }
+                        val baseTypes = LocalHapiTypeStyles.current
+                        val readingTypes = remember(baseTypes) {
+                            baseTypes.copy(body = markdownReadingBodyStyle(baseTypes.body))
+                        }
                         CompositionLocalProvider(
+                            LocalHapiTypeStyles provides readingTypes,
                             LocalMarkdownStreaming provides MarkdownStreaming(
                                 isStreaming = streaming,
                                 hasUnclosedFence = unclosedFence,
                             ),
                         ) {
-                            Markdown(text = block.text, modifier = Modifier.fillMaxWidth())
+                            Markdown(text = reasoningMarkdown, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }

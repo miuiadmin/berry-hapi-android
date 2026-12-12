@@ -2,8 +2,10 @@ package app.hapi.companion.feature.chat.blocks
 
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -120,9 +122,8 @@ class StreamingProseBlocksTest {
         // reading gap this client uses), the split gives nothing (each side drops
         // its own outer margin).
         assertDp(12.dp, streamingSeamGap("First paragraph", "Second paragraph"))
-        // Paragraph to list: the break before a block of its own is 16dp, and the
-        // split side already carries the paragraph's 12dp bottom margin.
-        assertDp(4.dp, streamingSeamGap("First paragraph", "- one\n- two"))
+        // Paragraph to list: unified 12dp Paseo gap is already carried by the list's own 12dp top margin.
+        assertDp(0.dp, streamingSeamGap("First paragraph", "- one\n- two"))
         // A fence has no margins of its own; the paragraph after it keeps its 10dp.
         assertDp(12.dp, streamingSeamGap("```\ncode\n```", "After"))
         // A list followed by a paragraph: the list's bottom margin survives the
@@ -130,6 +131,21 @@ class StreamingProseBlocksTest {
         assertDp(0.dp, streamingSeamGap("- one\n- two", "After"))
         // Nothing to measure on an empty side.
         assertDp(0.dp, streamingSeamGap("", "After"))
+    }
+
+    @Test
+    fun `streaming tail stabilizes unclosed bold and partial links without raw markers`() {
+        val partial = "Updating **the fix and [docs](https://example.org/p"
+        mount(partial, streaming = true)
+        compose.onNodeWithText("the fix and docs", substring = true).assertExists()
+        compose.onAllNodesWithText("**", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("https://example.org/p", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `settled text bypasses streaming stabilization and renders verbatim`() {
+        mount("Literal **unclosed", streaming = false)
+        compose.onNodeWithText("Literal **unclosed").assertExists()
     }
 
     // --------------------------------------------------- reasoning aurora bar --

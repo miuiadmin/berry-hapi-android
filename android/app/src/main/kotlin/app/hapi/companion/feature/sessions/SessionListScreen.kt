@@ -8,13 +8,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.text.format.DateUtils
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -147,6 +152,7 @@ import app.hapi.companion.ui.components.HapiActionMenuHeading
 import app.hapi.companion.ui.components.HapiActionMenuItem
 import app.hapi.companion.ui.components.rememberLoopFraction
 import app.hapi.companion.ui.components.rememberPulseAlpha
+import app.hapi.companion.ui.components.rememberReducedMotion
 import app.hapi.companion.ui.components.rememberSpinnerTurns
 import app.hapi.companion.ui.components.HapiButton
 import app.hapi.companion.ui.components.HapiButtonSize
@@ -289,18 +295,12 @@ fun SessionListScreen(
      * run, and a single restart would race the run's own end→resume of the row.
      */
     currentRestartRun: (suspend () -> SessionRestartRun?)? = null,
-    /** Opens the new-bot dialog from the Bots section header; falls back to an inline dialog when bots are wired. */
-    onNewBot: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val botListState by viewModel.botListState.collectAsState()
-    val machines by viewModel.machinesList.collectAsState()
-    var localCreateBotOpen by rememberSaveable { mutableStateOf(false) }
-    val openNewBot: (() -> Unit)? = onNewBot ?: if (viewModel.botCreationAvailable) {
-        { localCreateBotOpen = true }
-    } else {
-        null
-    }
+    val (returningSessionId, markReturningSession) = rememberReturningSessionHighlight(
+        selectedSessionId = state.selectedSessionId,
+    )
     // The content search is on (web `contentSearchActive`): content scope
     // with a non-blank query — the state whose banners and empty state this
     // screen draws. The bots' shortcut hides under any text query, either
@@ -453,6 +453,7 @@ fun SessionListScreen(
     // Reopen may hand back a superseding id — open whatever the hub returned.
     LaunchedEffect(viewModel) {
         viewModel.reopened.collect { sessionId ->
+            markReturningSession(sessionId)
             viewModel.onSessionOpened(sessionId)
             onOpenSession(sessionId, null)
         }
@@ -535,13 +536,12 @@ fun SessionListScreen(
                                 BotsSection(
                                     state = botListState,
                                     onOpenSession = { sessionId ->
+                                        markReturningSession(sessionId)
                                         viewModel.onSessionOpened(sessionId)
                                         onOpenSession(sessionId, null)
                                     },
                                     onArchiveBot = viewModel::archiveBot,
                                     onRetry = viewModel::refreshBots,
-                                    onToggleBotPaused = { botId, paused -> viewModel.toggleBotPaused(botId, paused) },
-                                    onNewBot = openNewBot,
                                     modifier = Modifier.padding(horizontal = 6.dp),
                                 )
                             }
@@ -588,6 +588,7 @@ fun SessionListScreen(
                             sections = state.sections,
                             previewLimit = state.sessionPreviewLimit,
                             selectedSessionId = state.selectedSessionId,
+                            returningSessionId = returningSessionId,
                             detailedStatus = state.detailedStatus,
                             // Anything filtering — a text query in either
                             // scope, a date range, or a lens — unfolds what
@@ -613,19 +614,19 @@ fun SessionListScreen(
                                     BotsSection(
                                         state = botListState,
                                         onOpenSession = { sessionId ->
+                                            markReturningSession(sessionId)
                                             viewModel.onSessionOpened(sessionId)
                                             onOpenSession(sessionId, null)
                                         },
                                         onArchiveBot = viewModel::archiveBot,
                                         onRetry = viewModel::refreshBots,
-                                        onToggleBotPaused = { botId, paused -> viewModel.toggleBotPaused(botId, paused) },
-                                        onNewBot = openNewBot,
                                     )
                                 }
                             } else {
                                 null
                             },
                             onOpen = { sessionId, target ->
+                                markReturningSession(sessionId)
                                 viewModel.onSessionOpened(sessionId)
                                 onOpenSession(sessionId, target)
                             },
@@ -1141,18 +1142,6 @@ fun SessionListScreen(
             },
         )
     }
-    if (localCreateBotOpen && onNewBot == null) {
-        CreateBotDialog(
-            machines = machines,
-            checkAgentAvailability = viewModel::checkBotAgentAvailability,
-            onCreateBot = viewModel::createBot,
-            onCreated = { bot ->
-                localCreateBotOpen = false
-                bot.homeChatSessionId?.let { onOpenSession(it, null) }
-            },
-            onDismiss = { localCreateBotOpen = false },
-        )
-    }
 }
 
 /** A directory group the actions menu named (web `groupMenu`): its key, the name it shows, its directory. */
@@ -1647,6 +1636,11 @@ internal fun SessionRows(
     previewLimit: Int = DisplaySettings.DEFAULT_SESSION_PREVIEW_LIMIT,
     /** The open session; no fold hides it. */
     selectedSessionId: String? = null,
+    /**
+     * The session currently being pushed into or returning from on single-pane phones:
+     * wears the unified full-card press highlight through push/pop and fades out on ON_RESUME.
+     */
+    returningSessionId: String? = null,
     /** "Status: detailed": marks without the "pending" word, plus the schedule and task marks. */
     detailedStatus: Boolean = false,
     /** Anything filtering — a query, a date range, a lens: nothing stays folded under it (web `isFiltering`). */
@@ -1814,6 +1808,7 @@ internal fun SessionRows(
                                         showPrChip = showPrChip,
                                         prChipDisplay = prChipDisplay,
                                         selected = row.id == selectedSessionId,
+                                        isOpeningHighlight = row.id == returningSessionId,
                                     )
                                 }
                             }
@@ -1863,6 +1858,7 @@ internal fun SessionRows(
                                             showPrChip = showPrChip,
                                             prChipDisplay = prChipDisplay,
                                             selected = row.id == selectedSessionId,
+                                            isOpeningHighlight = row.id == returningSessionId,
                                         )
                                     }
                                 }
@@ -1900,6 +1896,7 @@ internal fun SessionRows(
                             showPrChip = showPrChip,
                             prChipDisplay = prChipDisplay,
                             selected = row.id == selectedSessionId,
+                            isOpeningHighlight = row.id == returningSessionId,
                         )
                     }
                 }
@@ -1964,6 +1961,7 @@ internal fun SessionRows(
                                         showPrChip = showPrChip,
                                         prChipDisplay = prChipDisplay,
                                         selected = row.id == selectedSessionId,
+                                        isOpeningHighlight = row.id == returningSessionId,
                                     )
                                 }
                             }
@@ -2789,6 +2787,10 @@ private fun SessionRow(
      */
     selected: Boolean = false,
     /**
+     * Transient iOS-style push/pop highlight for the row being opened or returned from on phones.
+     */
+    isOpeningHighlight: Boolean = false,
+    /**
      * The row's own trailing quick actions (web `.session-row-quick-action`,
      * P6r): archive an active row, unpin a pinned one, without the long press.
      * Null hides the button; the list hands the archive the same confirmation
@@ -2820,6 +2822,33 @@ private fun SessionRow(
     val tokens = MaterialTheme.hapiTokens
     val extended = MaterialTheme.hapi
     val selectedHint = sessionRowSelectedHint(tokens)
+    // Single unified full-card highlight layer (no Material3 radial ripple split):
+    // press engages crisply (60ms) and release/return fades softly (260ms), respecting reduced motion.
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val reducedMotion = rememberReducedMotion()
+    val targetBackground = sessionRowBackgroundColor(
+        tokens = tokens,
+        selected = selected,
+        pressed = isPressed,
+        openingHighlight = isOpeningHighlight,
+    )
+    val animatedBackground by animateColorAsState(
+        targetValue = targetBackground,
+        animationSpec = when {
+            reducedMotion -> snap()
+            isPressed || isOpeningHighlight || selected -> tween(
+                durationMillis = SESSION_ROW_PRESS_IN_MILLIS,
+                easing = FastOutSlowInEasing,
+            )
+            else -> tween(
+                durationMillis = SESSION_ROW_HIGHLIGHT_FADE_OUT_MILLIS,
+                easing = FastOutSlowInEasing,
+            )
+        },
+        label = "session-row-bg",
+    )
+    val rowBackground = if (reducedMotion) targetBackground else animatedBackground
     CompositionLocalProvider(
         LocalHapiTokens provides if (selected) tokens.copy(hint = selectedHint) else tokens,
         LocalHapiExtendedColors provides if (selected) extended.copy(hint = selectedHint) else extended,
@@ -2829,7 +2858,7 @@ private fun SessionRow(
             .testTag("session-row-${row.id}")
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) sessionRowSelectedBackground(tokens) else Color.Transparent)
+            .background(rowBackground)
             .onGloballyPositioned { position = it }
             .pointerInput(row.id) {
                 awaitEachGesture {
@@ -2861,6 +2890,8 @@ private fun SessionRow(
                 }
             }
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 onClick = {
                     onOpen(row.id, row.contentHit?.let { ChatOpenTarget(messageId = it.messageId, messageQuery = it.messageQuery) })
                 },
@@ -2978,6 +3009,67 @@ private fun SessionQuickAction(
     }
 }
 
+internal const val SESSION_ROW_PRESS_IN_MILLIS: Int = 60
+internal const val SESSION_ROW_HIGHLIGHT_FADE_OUT_MILLIS: Int = 260
+internal const val SESSION_ROW_RETURN_HOLD_MILLIS: Long = 120L
+
+/**
+ * Tracks the session row being opened or returned from on single-pane screens, mirroring
+ * iOS UITableViewCell push/pop highlight behaviour: stays highlighted across the push/pop
+ * transitions, holds briefly (~120ms) on ON_RESUME so the eye spots the row just exited,
+ * then clears so the row fades out smoothly over 260ms (immediately under reduced motion).
+ */
+@Composable
+internal fun rememberReturningSessionHighlight(
+    selectedSessionId: String? = null,
+): Pair<String?, (String) -> Unit> {
+    var returningSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFadeSessionId by remember { mutableStateOf<String?>(null) }
+    var resumeTick by remember { mutableStateOf(0) }
+    val reducedMotion = rememberReducedMotion()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(selectedSessionId) {
+        if (selectedSessionId != null && returningSessionId != null) {
+            returningSessionId = null
+            pendingFadeSessionId = null
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val active = returningSessionId
+                if (active != null) {
+                    pendingFadeSessionId = active
+                    resumeTick++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(resumeTick, pendingFadeSessionId) {
+        val target = pendingFadeSessionId ?: return@LaunchedEffect
+        if (!reducedMotion) {
+            delay(SESSION_ROW_RETURN_HOLD_MILLIS)
+        }
+        if (returningSessionId == target) {
+            returningSessionId = null
+        }
+        if (pendingFadeSessionId == target) {
+            pendingFadeSessionId = null
+        }
+    }
+
+    val markOpening: (String) -> Unit = { sessionId ->
+        pendingFadeSessionId = null
+        returningSessionId = if (sessionId == selectedSessionId) null else sessionId
+    }
+    return returningSessionId to markOpening
+}
+
 /**
  * The current row's fill — web `.session-list-row:has(> .session-list-item[aria-current="page"])`
  * (`index.css`): `color-mix(in srgb, var(--app-fg) 16%, var(--app-bg))`.
@@ -2985,6 +3077,21 @@ private fun SessionQuickAction(
  * that canvas, so the alpha composites over exactly the `--app-bg` term.
  */
 internal fun sessionRowSelectedBackground(tokens: HapiTokenSet): Color = tokens.fg.copy(alpha = 0.16f)
+
+/** Unified single-layer full-card highlight while pressed or transitioning into/back from chat. */
+internal fun sessionRowPressedBackground(tokens: HapiTokenSet): Color = tokens.fg.copy(alpha = 0.11f)
+
+/** Single authoritative background color for a session row (never stacks two layers). */
+internal fun sessionRowBackgroundColor(
+    tokens: HapiTokenSet,
+    selected: Boolean,
+    pressed: Boolean,
+    openingHighlight: Boolean,
+): Color = when {
+    selected -> sessionRowSelectedBackground(tokens)
+    pressed || openingHighlight -> sessionRowPressedBackground(tokens)
+    else -> Color.Transparent
+}
 
 /**
  * …and its `--app-hint`, which the web lifts to `color-mix(in srgb, var(--app-fg) 75%, var(--app-bg))`

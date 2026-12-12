@@ -7,7 +7,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -169,10 +168,8 @@ class BotsUiTest {
     }
 
     @Test
-    fun `BotsSection renders purpose stats new button inline pause dialog and error details`() {
-        val pausedCalls = mutableListOf<Pair<String, Boolean>>()
+    fun `BotsSection keeps compact layout and archives active bot via centered confirm dialog`() {
         val archived = mutableListOf<String>()
-        var newClicks = 0
         val activeBot = BotSummary(
             id = "b1",
             name = "Release Manager",
@@ -193,7 +190,7 @@ class BotsUiTest {
             agent = "claude",
             homeChatSessionId = null,
             state = "failed",
-            lastError = "Full error stack detail from runner",
+            lastError = "spawn failed",
             machineOnline = true,
         )
 
@@ -205,49 +202,26 @@ class BotsUiTest {
                         onOpenSession = {},
                         onArchiveBot = { archived += it },
                         onRetry = {},
-                        onToggleBotPaused = { id, paused -> pausedCalls += id to paused },
-                        onNewBot = { newClicks++ },
                     )
                 }
             }
         }
         compose.waitForIdle()
 
-        compose.onNodeWithTag("bot-status-dot-b1", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithTag("bot-row-purpose-b1", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("Keep releases on schedule", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithTag("bot-row-stats-b1", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("In progress 2 · Workers 3", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Release Manager").assertIsDisplayed()
+        compose.onNodeWithTag("bots-section-new-button", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("bot-status-dot-b1", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("bot-row-purpose-b1", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("bot-row-stats-b1", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("bot-row-actions-b1", useUnmergedTree = true).assertDoesNotExist()
 
-        // + New header button triggers callback.
-        compose.onNodeWithTag("bots-section-new-button").assertIsDisplayed().performClick()
-        assertEquals(1, newClicks)
-
-        // Centered HapiChoiceDialog toggles pause.
-        compose.onNodeWithTag("bot-row-actions-b1").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag("bot-row-actions-dialog").assertIsDisplayed()
-        compose.onNodeWithTag("bot-row-action-toggle-pause").performClick()
-        compose.waitForIdle()
-        assertEquals(listOf("b1" to true), pausedCalls)
-
-        // Archive through centered HapiChoiceDialog -> shared BotArchiveConfirmDialog.
-        compose.onNodeWithTag("bot-row-actions-b1").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag("bot-row-action-archive").performClick()
+        // Active bot archive icon opens shared centered BotArchiveConfirmDialog.
+        compose.onNodeWithTag("bot-row-archive-action-b1").assertIsDisplayed().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("hapi-dialog").assertIsDisplayed()
         compose.onNodeWithTag("bots-section-archive-confirm").performClick()
         compose.waitForIdle()
         assertEquals(listOf("b1"), archived)
-
-        // Tapping failed bot without home chat opens full error dialog.
-        compose.onNodeWithTag("bot-row-b2").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag("bot-error-detail-dialog").assertIsDisplayed()
-        compose.onNodeWithTag("bot-error-detail-message")
-            .assertIsDisplayed()
-            .assertTextEquals("Full error stack detail from runner")
     }
 
     @Test

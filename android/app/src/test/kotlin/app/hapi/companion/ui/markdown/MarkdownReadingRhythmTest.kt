@@ -6,9 +6,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.companion.ui.theme.HapiTypography
 import kotlin.math.abs
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -89,27 +92,44 @@ class MarkdownReadingRhythmTest {
     @Test
     fun `headings are bigger than the body and grow with the level above it`() {
         val sizes = (1..6).map { headingFontSizeSp(it) }
-        // Body reading text is 15sp; the six levels are a strict descent, and the
-        // first four are larger than the body.
+        // Paseo stepped hierarchy relative to 15sp body: H1 1.55x .. H6 0.93x, all Bold, 1.3x line height.
         assertEquals(sizes.sortedDescending(), sizes)
-        assertTrue(sizes.first() >= 20f, "an h1 has to read as a title: ${sizes.first()}sp")
-        assertTrue(sizes.take(3).all { it > 15f }, "h1–h3 are larger than the body: $sizes")
-        assertTrue(sizes[3] >= 15f, "h4 is body size, and bolder: ${sizes[3]}sp")
-        assertTrue(sizes.last() >= 13f, "an h6 is still readable: ${sizes.last()}sp")
+        assertTrue(abs(sizes[0] - 23.25f) < 0.01f, "H1 1.55x: ${sizes[0]}sp")
+        assertTrue(abs(sizes[1] - 20.25f) < 0.01f, "H2 1.35x: ${sizes[1]}sp")
+        assertTrue(abs(sizes[2] - 17.7f) < 0.01f, "H3 1.18x: ${sizes[2]}sp")
+        assertTrue(abs(sizes[3] - 16.05f) < 0.01f, "H4 1.07x: ${sizes[3]}sp")
+        assertTrue(abs(sizes[4] - 15.0f) < 0.01f, "H5 1.0x: ${sizes[4]}sp")
+        assertTrue(abs(sizes[5] - 13.95f) < 0.01f, "H6 0.93x: ${sizes[5]}sp")
+        assertTrue((1..6).all { headingMetrics(it).fontWeight == FontWeight.Bold })
+        assertTrue((1..6).all { abs(headingLineHeightSp(it) - headingFontSizeSp(it) * 1.3f) < 0.01f })
+        assertTrue((1..5).none { headingMetrics(it).muted })
+        assertTrue(headingMetrics(6).muted, "H6 uses muted ink")
         // The scale is relative, so a reader's larger body text takes the headings
         // with it instead of leaving them behind.
         assertTrue(headingFontSizeSp(1, bodySizeSp = 18f) > headingFontSizeSp(1, bodySizeSp = 15f))
-        // The room above a heading grows with its rank, the room below stays small.
+        // The room above a heading grows with its rank, the room below stays tight.
         val tops = (1..6).map { headingMetrics(it).top.value }
         assertEquals(tops.sortedDescending(), tops)
-        assertTrue((1..6).all { headingMetrics(it).bottom.value <= 8f })
+        assertEquals(listOf(20f, 16f, 14f, 12f, 10f, 10f), tops)
+        assertEquals(listOf(6f, 5f, 4f, 4f, 3f, 3f), (1..6).map { headingMetrics(it).bottom.value })
         // H1 and H2 tighten tracking to -0.02em for crisp long-form hierarchy.
         assertEquals((-0.02).em, headingMetrics(1).letterSpacing)
         assertEquals((-0.02).em, headingMetrics(2).letterSpacing)
     }
 
     @Test
-    fun `list items are further apart than a browser puts them`() {
+    fun `unified paseo block metrics and 1_45x reading body line height stay consistent`() {
+        assertEquals(12.dp, MarkdownMetrics.TextGap)
+        assertEquals(12.dp, MarkdownMetrics.TextToBlockGap)
+        assertEquals(12.dp, MarkdownMetrics.BlockGap)
+        assertEquals(4.dp, MarkdownMetrics.ListItemGap)
+        val readingBody = markdownReadingBodyStyle(HapiTypography.body)
+        assertEquals(15.sp, readingBody.fontSize)
+        assertTrue(abs(readingBody.lineHeight.value - 21.75f) < 0.01f, "expected 21.75sp but was ${readingBody.lineHeight}")
+    }
+
+    @Test
+    fun `list items keep compact paseo vertical spacing`() {
         mount("- first item\n- second item")
         assertNear(px(MarkdownMetrics.ListItemGap.value), gap("first item", "second item"))
     }

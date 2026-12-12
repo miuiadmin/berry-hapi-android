@@ -2,7 +2,7 @@ package app.hapi.companion.ui.markdown
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +27,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.rememberFullTextCopy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -40,9 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -56,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -87,6 +87,7 @@ import app.hapi.companion.ui.components.ZoomableImageViewerDialog
 import app.hapi.companion.feature.chat.LocalChatMedia
 import app.hapi.companion.ui.theme.HapiExtendedColors
 import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.HapiTokenSet
 import app.hapi.companion.ui.theme.LocalHapiTypeStyles
 import app.hapi.companion.ui.theme.hapi
 import java.util.Locale
@@ -130,9 +131,6 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
@@ -566,29 +564,40 @@ private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.
 private class BlockMargins(val top: Dp, val bottom: Dp)
 
 /**
- * The vertical rhythm of a markdown message on a phone. Every number here is a
- * reading decision, not a transcription: the web's values are margin pairs a
- * browser collapses (10, 13.6, 16), and this client lays blocks out one under
- * the other at a fixed distance instead.
+ * Paseo-inspired vertical rhythm for long-form mobile markdown: unified,
+ * high-information-density block gaps without loose air pockets.
  */
 internal object MarkdownMetrics {
     /** Between two blocks of prose. */
     val TextGap = 12.dp
 
     /** Between text and a block that starts a shape of its own (list, quote, table). */
-    val TextToBlockGap = 16.dp
+    val TextToBlockGap = 12.dp
 
     /** Between two items of one list. */
-    val ListItemGap = 8.dp
+    val ListItemGap = 4.dp
 
     /** Around a quote or a table. */
-    val BlockGap = 14.dp
+    val BlockGap = 12.dp
 
-    /** Around a horizontal rule — a rule wants air on both sides to read as a break. */
-    val RuleGap = 20.dp
+    /** Around a horizontal rule — enough air to read as a break without feeling sparse. */
+    val RuleGap = 16.dp
 
     /** Around a display formula. */
-    val MathGap = 16.dp
+    val MathGap = 12.dp
+
+    /** Paseo reading line-height ratio (1.45x -> 21.75sp at 15sp, balanced for CJK + Latin). */
+    const val BodyLineHeightRatio = 1.45f
+}
+
+/**
+ * Returns [base] with Paseo's tighter reading line height ([MarkdownMetrics.BodyLineHeightRatio]).
+ * Applied on assistant prose surfaces so long answers read crisp and compact while preserving
+ * caller-supplied sizes and other surfaces' exact line-box contracts.
+ */
+internal fun markdownReadingBodyStyle(base: TextStyle): TextStyle {
+    val bodySize = base.fontSize.takeIf { it.isSp } ?: 15.sp
+    return base.copy(lineHeight = bodySize * MarkdownMetrics.BodyLineHeightRatio)
 }
 
 /** A block's own margins; the first and last children lose the paragraph's. */
@@ -611,45 +620,39 @@ private fun blockMargins(node: Node, inLooseItem: Boolean = false, first: Boolea
 }
 
 /**
- * What one heading level is on this client, as multiples of the reading text it
- * sits in: a size, a line, a weight, a tracking, and the room above and below it.
- *
- * Relative on purpose. The reading text is the theme's body token — 15/28, and
- * whatever the reader's display setting scaled it to — so a heading measured
- * against it grows with that setting instead of staying at one size while the
- * prose around it changes. The scale itself is this client's, not the browser's:
- * the first three levels are larger than the body (the web's are a 16px root's
- * 1.05/1.0/0.95, and an h4 at 0.92em is smaller than the text it introduces),
- * the last three stay readable at a phone's distance, and the room under each is
- * small so a title reads as belonging to the section it opens.
+ * Paseo-style heading hierarchy expressed relative to the reading body size:
+ * pure bold weight and stepped sizes (no bottom hairlines cutting descenders),
+ * 1.3x line height, tight bottom spacing so every heading hugs its section.
  */
 internal class HeadingMetrics(
     /** The size, as a multiple of the body's [androidx.compose.ui.text.TextStyle.fontSize]. */
     val sizeScale: Float,
-    /** The line, as a multiple of the body's line height. */
-    val lineScale: Float,
+    /** Line height as a multiple of this heading's own computed fontSize (1.3x). */
+    val lineHeightMultiplier: Float,
     val fontWeight: FontWeight,
     val letterSpacing: TextUnit,
     val top: Dp,
     val bottom: Dp,
+    /** H6 adopts a quieter muted ink to distinguish minor sub-headings. */
+    val muted: Boolean = false,
 )
 
 internal fun headingMetrics(level: Int): HeadingMetrics = when (level.coerceIn(1, 6)) {
-    1 -> HeadingMetrics(1.4f, 1f, FontWeight.SemiBold, (-0.02).em, 24.dp, 8.dp)
-    2 -> HeadingMetrics(1.2f, 0.93f, FontWeight.SemiBold, (-0.02).em, 20.dp, 6.dp)
-    3 -> HeadingMetrics(1.1f, 0.857f, FontWeight.SemiBold, (-0.005).em, 18.dp, 5.dp)
-    4 -> HeadingMetrics(1f, 0.786f, FontWeight.SemiBold, 0.sp, 16.dp, 4.dp)
-    5 -> HeadingMetrics(0.933f, 0.714f, FontWeight.SemiBold, 0.sp, 14.dp, 3.dp)
-    else -> HeadingMetrics(0.867f, 0.643f, FontWeight.SemiBold, 0.01.sp, 12.dp, 3.dp)
+    1 -> HeadingMetrics(1.55f, 1.3f, FontWeight.Bold, (-0.02).em, 20.dp, 6.dp)
+    2 -> HeadingMetrics(1.35f, 1.3f, FontWeight.Bold, (-0.02).em, 16.dp, 5.dp)
+    3 -> HeadingMetrics(1.18f, 1.3f, FontWeight.Bold, (-0.005).em, 14.dp, 4.dp)
+    4 -> HeadingMetrics(1.07f, 1.3f, FontWeight.Bold, 0.sp, 12.dp, 4.dp)
+    5 -> HeadingMetrics(1.0f, 1.3f, FontWeight.Bold, 0.sp, 10.dp, 3.dp)
+    else -> HeadingMetrics(0.93f, 1.3f, FontWeight.Bold, 0.01.sp, 10.dp, 3.dp, muted = true)
 }
 
 /** [level]'s size for a body of [bodySizeSp] — what [headingStyle] computes. */
 internal fun headingFontSizeSp(level: Int, bodySizeSp: Float = 15f): Float =
     bodySizeSp * headingMetrics(level).sizeScale
 
-/** [level]'s line for a body line of [bodyLineSp] — what [headingStyle] computes. */
-internal fun headingLineHeightSp(level: Int, bodyLineSp: Float = 28f): Float =
-    bodyLineSp * headingMetrics(level).lineScale
+/** [level]'s line height (`fontSize * 1.3`) for a body of [bodySizeSp] — what [headingStyle] computes. */
+internal fun headingLineHeightSp(level: Int, bodySizeSp: Float = 15f): Float =
+    headingFontSizeSp(level, bodySizeSp) * headingMetrics(level).lineHeightMultiplier
 
 @Composable
 private fun MarkdownBlock(
@@ -660,38 +663,20 @@ private fun MarkdownBlock(
 ) {
     when (node) {
         is Paragraph -> MarkdownInlineText(node, parsed, preserveSoftBreaks = preserveSoftBreaks)
-        // Web `markdown-text.tsx` renders h1–h6 as real `<h1>`–`<h6>` elements,
-        // so a reader is told a section starts here. H1/H2 draw a subtle 1.dp
-        // bottom hairline (alpha 0.14) without altering the block's vertical rhythm.
+        // Paseo-style pure typographic headings: crisp Bold weight and stepped size
+        // without bottom hairlines that cut across descenders.
         is Heading -> {
-            val hairlineColor = LocalContentColor.current.copy(alpha = 0.14f)
-            val headingModifier = Modifier
-                .then(
-                    if (node.level <= 2) {
-                        Modifier
-                            .fillMaxWidth()
-                            .drawBehind {
-                                val strokePx = 1.dp.toPx()
-                                val y = size.height - strokePx / 2f
-                                drawLine(
-                                    color = hairlineColor,
-                                    start = Offset(0f, y),
-                                    end = Offset(size.width, y),
-                                    strokeWidth = strokePx,
-                                )
-                            }
-                    } else {
-                        Modifier
-                    },
+            val metrics = headingMetrics(node.level)
+            val headingColor = if (metrics.muted) MaterialTheme.hapi.hint else LocalContentColor.current
+            CompositionLocalProvider(LocalContentColor provides headingColor) {
+                MarkdownInlineText(
+                    node,
+                    parsed,
+                    style = headingStyle(node.level),
+                    modifier = Modifier.semantics { heading() },
+                    preserveSoftBreaks = preserveSoftBreaks,
                 )
-                .semantics { heading() }
-            MarkdownInlineText(
-                node,
-                parsed,
-                style = headingStyle(node.level),
-                modifier = headingModifier,
-                preserveSoftBreaks = preserveSoftBreaks,
-            )
+            }
         }
         is BlockQuote -> MarkdownBlockQuote(node, parsed, preserveSoftBreaks)
         is BulletList -> MarkdownList(node, ordered = false, parsed = parsed, preserveSoftBreaks = preserveSoftBreaks)
@@ -744,26 +729,80 @@ private fun MarkdownBlock(
 
 @Composable
 private fun headingStyle(level: Int): TextStyle {
-    // The scale is [headingMetrics] — this client's own, sized for a phone held
-    // at reading distance rather than for the browser's 16px root. The body's
-    // other properties (family, colour, line-box handling) are kept.
     val base = LocalTextStyle.current
     val metrics = headingMetrics(level)
     val bodySize = base.fontSize.takeIf { it.isSp } ?: 15.sp
-    val bodyLine = base.lineHeight.takeIf { it.isSp } ?: 28.sp
+    val fontSize = bodySize * metrics.sizeScale
     return base.copy(
-        fontSize = bodySize * metrics.sizeScale,
-        lineHeight = bodyLine * metrics.lineScale,
+        fontSize = fontSize,
+        lineHeight = fontSize * metrics.lineHeightMultiplier,
         fontWeight = metrics.fontWeight,
         letterSpacing = metrics.letterSpacing,
     )
 }
 
 /**
- * A quote or GFM semantic alert callout (`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` /
- * `[!WARNING]` / `[!CAUTION]`). Regular quotes keep a 4dp leading bar on a tinted
- * plate and distinguish nested quotes visually by depth; alert callouts upgrade
- * to semantic accent bars, soft tinted containers, and localized icon+title rows.
+ * Extracts clean plain text from a [BlockQuote] AST without leading `>` markers
+ * so one-tap copy hands the reader clean quote prose.
+ */
+internal fun extractBlockquotePlainText(quote: BlockQuote): String {
+    val sb = StringBuilder()
+    fun appendInline(parent: Node) {
+        var child = parent.firstChild
+        while (child != null) {
+            when (child) {
+                is MdText -> sb.append(child.literal.orEmpty())
+                is Code -> sb.append(child.literal.orEmpty())
+                is SoftLineBreak -> sb.append(' ')
+                is HardLineBreak -> sb.append('\n')
+                is HtmlInline -> sb.append(child.literal.orEmpty())
+                is MathInlineNode -> sb.append(child.latex)
+                is MathBlockNode -> sb.append(child.latex)
+                is Image -> {
+                    if (child.firstChild != null) appendInline(child)
+                    else sb.append(child.destination.orEmpty())
+                }
+                else -> appendInline(child)
+            }
+            child = child.next
+        }
+    }
+    fun appendBlocks(parent: Node, separator: String = "\n\n") {
+        var child = parent.firstChild
+        var wroteAny = false
+        while (child != null) {
+            val beforeLen = sb.length
+            if (wroteAny && sb.isNotEmpty()) sb.append(separator)
+            val contentStart = sb.length
+            when (child) {
+                is Paragraph, is Heading -> appendInline(child)
+                is FencedCodeBlock -> sb.append(child.literal.orEmpty().trimEnd('\n'))
+                is IndentedCodeBlock -> sb.append(child.literal.orEmpty().trimEnd('\n'))
+                is HtmlBlock -> sb.append(child.literal.orEmpty().trimEnd('\n'))
+                is MathBlockNode -> sb.append(child.latex)
+                is BulletList, is OrderedList -> appendBlocks(child, separator = "\n")
+                is ListItem -> appendBlocks(child, separator = "\n")
+                is BlockQuote -> appendBlocks(child, separator = "\n\n")
+                else -> appendBlocks(child, separator = separator)
+            }
+            if (sb.length > contentStart) {
+                wroteAny = true
+            } else {
+                sb.setLength(beforeLen)
+            }
+            child = child.next
+        }
+    }
+    appendBlocks(quote)
+    return sb.toString().trim()
+}
+
+/**
+ * Paseo-style blockquote (`BlockquoteContainerView`) or restrained GFM alert
+ * callout (`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`).
+ * Plain quotes sit on a clean 8dp rounded surface with a 3dp leading bar, soft
+ * 0.82f body ink, and a quiet top-right copy button that copies plain prose
+ * without `>` prefixes.
  */
 @Composable
 private fun MarkdownBlockQuote(node: BlockQuote, parsed: ParsedMarkdown, preserveSoftBreaks: Boolean = false) {
@@ -775,36 +814,74 @@ private fun MarkdownBlockQuote(node: BlockQuote, parsed: ParsedMarkdown, preserv
     val colors = MaterialTheme.hapi
     val depth = remember(node) { blockquoteDepth(node) }
     val nested = depth > 0
-    val barWidth = if (nested) 3.dp else QuoteBarWidth
     val barColor = if (nested) {
         colors.link.copy(alpha = if (colors.isDark) 0.55f else 0.40f)
     } else {
         colors.blockquoteBar
     }
     val plateColor = if (nested) {
-        (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.035f).compositeOver(colors.blockquoteBackground)
+        (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.03f).compositeOver(colors.blockquoteBackground)
     } else {
         colors.blockquoteBackground
     }
-    val shape = RoundedCornerShape(topEnd = QuoteRadius, bottomEnd = QuoteRadius)
-    Row(
+    val quotePlainText = remember(node, nested) { if (nested) "" else extractBlockquotePlainText(node) }
+    val showCopy = !nested && quotePlainText.isNotEmpty()
+    val shape = RoundedCornerShape(QuoteRadius)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (nested) Modifier.padding(start = 4.dp) else Modifier)
-            .height(IntrinsicSize.Min)
             .clip(shape)
             .background(plateColor)
             .testTag(if (nested) "md-blockquote-nested" else "md-blockquote"),
     ) {
-        Box(
-            Modifier
-                .width(barWidth)
-                .fillMaxHeight()
-                .background(barColor),
-        )
-        CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+        ) {
+            Box(
+                Modifier
+                    .width(QuoteBarWidth)
+                    .fillMaxHeight()
+                    .background(barColor),
+            )
+            CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground.copy(alpha = 0.82f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(
+                            start = 12.dp,
+                            top = 12.dp,
+                            bottom = 12.dp,
+                            end = if (showCopy) 34.dp else 12.dp,
+                        ),
+                ) {
+                    MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+                }
+            }
+        }
+        if (showCopy) {
+            val copyState = rememberFullTextCopy(quotePlainText, revertAfterMs = CODE_COPY_REVERT_MS)
+            val copiedVisual = copyState.copied && !copyState.export
+            val description = copyState.label
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 6.dp)
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !copyState.busy, onClickLabel = description, onClick = copyState.invoke)
+                    .semantics { contentDescription = description }
+                    .testTag("md-blockquote-copy"),
+            ) {
+                Icon(
+                    imageVector = if (copiedVisual) HapiIcons.Check else HapiIcons.Copy,
+                    contentDescription = null,
+                    tint = if (copiedVisual) HapiPalette.green500 else colors.hint.copy(alpha = 0.55f),
+                    modifier = Modifier.size(13.dp),
+                )
             }
         }
     }
@@ -828,6 +905,7 @@ private fun MarkdownCalloutCard(
     preserveSoftBreaks: Boolean,
 ) {
     val colors = MaterialTheme.hapi
+    val tokens = MaterialTheme.hapiTokens
     val isDark = colors.isDark
     val accent = when (kind) {
         MarkdownCalloutKind.NOTE -> if (isDark) HapiPalette.blue300 else HapiPalette.blue500
@@ -852,14 +930,16 @@ private fun MarkdownCalloutCard(
             MarkdownCalloutKind.CAUTION -> R.string.berry_md_callout_caution
         },
     )
+    // Restrained Paseo / Linear-grade alert surface: neutral soft fill + neutral
+    // 0.5dp border; semantic accent lives only on the 3dp bar and header row.
     val shape = RoundedCornerShape(QuoteRadius)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
             .clip(shape)
-            .background(accent.copy(alpha = if (isDark) 0.14f else 0.08f))
-            .border(0.5.dp, accent.copy(alpha = if (isDark) 0.30f else 0.22f), shape)
+            .background(colors.blockquoteBackground)
+            .border(0.5.dp, tokens.border.copy(alpha = 0.55f), shape)
             .testTag("md-callout-${kind.name.lowercase(Locale.ROOT)}"),
     ) {
         Box(
@@ -868,7 +948,7 @@ private fun MarkdownCalloutCard(
                 .fillMaxHeight()
                 .background(accent),
         )
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -878,7 +958,7 @@ private fun MarkdownCalloutCard(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accent,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
                 Text(
                     text = title,
@@ -887,17 +967,19 @@ private fun MarkdownCalloutCard(
                 )
             }
             if (node.firstChild != null) {
-                MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+                CompositionLocalProvider(LocalContentColor provides tokens.fg) {
+                    MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+                }
             }
         }
     }
 }
 
-/** The quote plate's trailing corners (the bar keeps the leading edge square). */
-private val QuoteRadius = 14.dp
+/** Paseo-style quote & callout container corner radius. */
+private val QuoteRadius = 8.dp
 
-/** The quote's leading bar: a mark, not a hairline. */
-private val QuoteBarWidth = 4.dp
+/** Crisp 3dp leading accent bar. */
+private val QuoteBarWidth = 3.dp
 
 @Composable
 private fun MarkdownList(
@@ -943,20 +1025,20 @@ private fun MarkdownListItem(
         // text on that line, measured on the web's reference page.
         if (task != null) {
             val stateLabel = stringResource(if (task) R.string.berry_md_task_done else R.string.berry_md_task_todo)
-            val boxShape = RoundedCornerShape(5.dp)
+            val boxShape = RoundedCornerShape(4.dp)
             Box(
                 modifier = Modifier
                     .width(ListIndent)
-                    .padding(top = 5.dp),
+                    .padding(top = 3.dp),
                 contentAlignment = Alignment.TopStart,
             ) {
                 if (task) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(17.dp)
+                            .size(15.dp)
                             .clip(boxShape)
-                            .background(tokens.badgeSuccessText)
+                            .background(tokens.badgeSuccessText.copy(alpha = 0.85f))
                             .semantics { stateDescription = stateLabel }
                             .testTag("md-task-checkbox-checked"),
                     ) {
@@ -964,15 +1046,15 @@ private fun MarkdownListItem(
                             imageVector = HapiIcons.Check,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(11.dp),
+                            modifier = Modifier.size(10.dp),
                         )
                     }
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(17.dp)
+                            .size(15.dp)
                             .clip(boxShape)
-                            .border(1.5.dp, colors.hint.copy(alpha = 0.55f), boxShape)
+                            .border(1.25.dp, colors.hint.copy(alpha = 0.48f), boxShape)
                             .semantics { stateDescription = stateLabel }
                             .testTag("md-task-checkbox-unchecked"),
                     )
@@ -985,7 +1067,7 @@ private fun MarkdownListItem(
                 Text(
                     text = marker,
                     style = LocalTextStyle.current,
-                    color = MaterialTheme.hapi.hint,
+                    color = colors.hint.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .wrapContentWidth(unbounded = true, align = Alignment.Start)
@@ -993,11 +1075,8 @@ private fun MarkdownListItem(
                 )
             }
         } else {
-            // web `list-disc`: a disc a third of an em across, its center a
-            // third of an em above the baseline. Drawn on an invisible glyph
-            // of the text's own style: the device font's bullet is smaller,
-            // and this way the disc follows whatever baseline the text gets.
-            val hint = MaterialTheme.hapi.hint
+            // Quiet bullet disc aligned to the first line's baseline.
+            val hint = colors.hint.copy(alpha = 0.72f)
             val style = LocalTextStyle.current
             var line by remember(style) { mutableStateOf<DiscLine?>(null) }
             Text(
@@ -1018,14 +1097,14 @@ private fun MarkdownListItem(
                         val (baseline, em) = line ?: return@drawBehind
                         drawCircle(
                             color = hint,
-                            radius = em * 0.165f,
+                            radius = em * DiscEmRadius,
                             center = Offset(MarkerGap.toPx() - DiscEmRadius * em, baseline - DiscEmLift * em),
                         )
                     },
             )
         }
         val itemContentColor = when (task) {
-            true -> LocalContentColor.current.copy(alpha = 0.62f)
+            true -> LocalContentColor.current.copy(alpha = 0.65f)
             false -> tokens.fg
             null -> LocalContentColor.current
         }
@@ -1051,22 +1130,22 @@ private fun MarkdownListItem(
  */
 private val NestedListInset = 4.dp
 
-/** Web `pl-6` on `ul` / `ol`: where a list item's text starts, at every level. */
-private val ListIndent = 24.dp
+/** Compact Paseo-style list indentation: 20dp gutter per level. */
+private val ListIndent = 20.dp
 
-/** Web: a bullet's right edge sits this far from the item's text. */
-private val MarkerGap = 12.dp
+/** Bullet right-edge inset inside the 20dp list gutter. */
+private val MarkerGap = 10.dp
 
-/** Web: a number's right edge sits this far from the item's text (measured: "1." ends at 35, the text starts at 40). */
+/** Space between an ordered marker ("1.") and the item's text. */
 private val NumberGap = 5.dp
 
 /** The first line of an invisible text, as laid out: where its baseline is, in px, and its em. */
 private data class DiscLine(val baseline: Float, val em: Float)
 
-/** Web `list-disc`, measured on the 15px face: a 5px disc… */
-private const val DiscEmRadius = 0.165f
+/** Quiet crisp bullet disc radius relative to em. */
+private const val DiscEmRadius = 0.145f
 
-/** …whose center is 4.9px above the baseline. */
+/** Disc vertical lift above baseline relative to em. */
 private const val DiscEmLift = 0.327f
 
 @Composable
@@ -1086,24 +1165,24 @@ private fun HtmlBlockFallback(literal: String) {
 
 private class TableRowModel(val isHeader: Boolean, val cells: List<TableCell>)
 
-/** A table's plate, rounded like the code blocks around it. */
-private val TableRadius = 14.dp
+/** Paseo-style table container corners. */
+private val TableRadius = 8.dp
 
-/** The hairline between two rows of a table. */
-private val TableRuleThickness = 1.dp
+/** Crisp 0.5dp horizontal & vertical cell grid hairlines. */
+private val TableRuleThickness = 0.5.dp
 
 @Composable
 private fun MarkdownTable(table: TableBlock, parsed: ParsedMarkdown, preserveSoftBreaks: Boolean = false) {
     val colors = MaterialTheme.hapi
+    val tokens = MaterialTheme.hapiTokens
     val rows = remember(table) { collectTableRows(table) }
     if (rows.isEmpty()) return
     val columnCount = rows.maxOf { it.cells.size }
     val scrollState = rememberScrollState()
     val tableShape = RoundedCornerShape(TableRadius)
 
-    // The table's plate fills the message width, its corners rounded like a code
-    // block's, and the grid inside it scrolls sideways when columns are wide —
-    // painting a subtle edge fade whenever more columns remain off-screen.
+    // Paseo TableContainerView: crisp 8dp rounded plate + 0.5dp neutral frame,
+    // full-grid hairlines, and clean horizontal scroll with zero edge-blur masks.
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val fillWidth = maxWidth
         Box(
@@ -1111,37 +1190,7 @@ private fun MarkdownTable(table: TableBlock, parsed: ParsedMarkdown, preserveSof
                 .fillMaxWidth()
                 .clip(tableShape)
                 .background(colors.tableBackground)
-                .border(0.5.dp, colors.divider, tableShape)
-                .drawWithContent {
-                    drawContent()
-                    val maxScroll = scrollState.maxValue
-                    if (maxScroll > 0) {
-                        val fadeWidth = 24.dp.toPx().coerceAtMost(size.width * 0.25f)
-                        if (scrollState.value < maxScroll) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(Color.Transparent, colors.tableBackground.copy(alpha = 0.92f)),
-                                    startX = size.width - fadeWidth,
-                                    endX = size.width,
-                                ),
-                                topLeft = Offset(size.width - fadeWidth, 0f),
-                                size = Size(fadeWidth, size.height),
-                            )
-                        }
-                        if (scrollState.value > 0) {
-                            val leftFade = 16.dp.toPx().coerceAtMost(size.width * 0.2f)
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(colors.tableBackground.copy(alpha = 0.85f), Color.Transparent),
-                                    startX = 0f,
-                                    endX = leftFade,
-                                ),
-                                topLeft = Offset.Zero,
-                                size = Size(leftFade, size.height),
-                            )
-                        }
-                    }
-                }
+                .border(0.5.dp, tokens.border.copy(alpha = 0.65f), tableShape)
                 .testTag("md-table"),
         ) {
             Box(
@@ -1149,7 +1198,15 @@ private fun MarkdownTable(table: TableBlock, parsed: ParsedMarkdown, preserveSof
                     .horizontalScroll(scrollState)
                     .testTag("md-table-scroll"),
             ) {
-                TableGrid(rows, columnCount, colors, parsed, fillWidth = fillWidth, preserveSoftBreaks = preserveSoftBreaks)
+                TableGrid(
+                    rows = rows,
+                    columnCount = columnCount,
+                    colors = colors,
+                    tokens = tokens,
+                    parsed = parsed,
+                    fillWidth = fillWidth,
+                    preserveSoftBreaks = preserveSoftBreaks,
+                )
             }
         }
     }
@@ -1180,26 +1237,26 @@ private fun collectTableRows(table: TableBlock): List<TableRowModel> {
 
 /**
  * Content-sized grid: column widths come from the widest cell (capped so long
- * prose wraps), row backgrounds/dividers are dedicated measurables sized after
- * the cells, placed behind them. The whole grid lives in a horizontal scroller.
+ * prose wraps), row backgrounds and both horizontal & vertical 0.5dp grid rules
+ * are dedicated measurables sized after the cells.
  */
 @Composable
 private fun TableGrid(
     rows: List<TableRowModel>,
     columnCount: Int,
     colors: HapiExtendedColors,
+    tokens: HapiTokenSet,
     parsed: ParsedMarkdown,
     fillWidth: Dp,
     preserveSoftBreaks: Boolean = false,
 ) {
-    // A cell is 14/20 in 12dp of side padding and 10 above and below: a little
-    // more air than the browser's 8, because a two-line cell on a phone needs it.
-    val cellStyle = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
-    val headerBg = MaterialTheme.colorScheme.surfaceTint
-        .copy(alpha = if (colors.isDark) 0.12f else 0.06f)
-        .compositeOver(colors.tableHeaderBackground)
-    val zebraTint = (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.03f)
+    val bodyCellStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, lineHeight = 19.sp)
+    val headerCellStyle = bodyCellStyle.copy(fontWeight = FontWeight.Bold)
+    val headerBg = colors.tableHeaderBackground
+    val zebraTint = (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.025f)
     val zebraBg = zebraTint.compositeOver(colors.tableBackground)
+    val headerRuleColor = tokens.border.copy(alpha = 0.70f)
+    val gridRuleColor = tokens.border.copy(alpha = 0.45f)
     var dataRowIndex = 0
     val rowBackgrounds = rows.map { row ->
         if (row.isHeader) {
@@ -1219,13 +1276,11 @@ private fun TableGrid(
                         .background(rowBackgrounds[r])
                         .testTag(if (row.isHeader) "md-table-header-$r" else "md-table-row-$r"),
                 )
-                // A hairline between rows, and a heavier one under the header:
-                // without them a wide table's rows are one wall of text.
                 if (r < rows.lastIndex) {
                     Box(
                         Modifier
                             .layoutId("rule:$r")
-                            .background(if (row.isHeader) colors.divider else colors.divider.copy(alpha = 0.6f)),
+                            .background(if (row.isHeader) headerRuleColor else gridRuleColor),
                     )
                 }
                 row.cells.forEachIndexed { c, cell ->
@@ -1233,7 +1288,7 @@ private fun TableGrid(
                     Box(
                         modifier = Modifier
                             .layoutId("cell:$r:$c")
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = when (alignment) {
                             TableCell.Alignment.CENTER -> Alignment.TopCenter
                             TableCell.Alignment.RIGHT -> Alignment.TopEnd
@@ -1243,7 +1298,7 @@ private fun TableGrid(
                         MarkdownInlineText(
                             cell,
                             parsed,
-                            style = if (row.isHeader) cellStyle.copy(fontWeight = FontWeight.Bold) else cellStyle,
+                            style = if (row.isHeader) headerCellStyle else bodyCellStyle,
                             textAlign = when (alignment) {
                                 TableCell.Alignment.CENTER -> TextAlign.Center
                                 TableCell.Alignment.RIGHT -> TextAlign.End
@@ -1254,18 +1309,27 @@ private fun TableGrid(
                     }
                 }
             }
+            for (c in 0 until (columnCount - 1)) {
+                Box(
+                    Modifier
+                        .layoutId("vrule:$c")
+                        .background(gridRuleColor),
+                )
+            }
         },
     ) { measurables, _ ->
         val cellCap = 320.dp.roundToPx()
         val cells = Array(rows.size) { arrayOfNulls<Measurable>(columnCount) }
         val backgrounds = arrayOfNulls<Measurable>(rows.size)
         val rules = arrayOfNulls<Measurable>(rows.size)
+        val vRules = arrayOfNulls<Measurable>((columnCount - 1).coerceAtLeast(0))
         for (measurable in measurables) {
             val id = measurable.layoutId as String
             val parts = id.split(':')
             when (parts[0]) {
                 "bg" -> backgrounds[parts[1].toInt()] = measurable
                 "rule" -> rules[parts[1].toInt()] = measurable
+                "vrule" -> vRules[parts[1].toInt()] = measurable
                 "cell" -> cells[parts[1].toInt()][parts[2].toInt()] = measurable
             }
         }
@@ -1279,8 +1343,8 @@ private fun TableGrid(
             }
         }
         var tableWidth = columnWidths.sum()
-        // A table narrower than its container stretches to fill it, as a web
-        // table does: every column keeps its share of the width.
+        // A table narrower than its container stretches to fill it, keeping each
+        // column's proportional share of the width.
         val fillWidthPx = fillWidth.roundToPx()
         if (tableWidth in 1 until fillWidthPx) {
             val scale = fillWidthPx.toFloat() / tableWidth
@@ -1300,6 +1364,7 @@ private fun TableGrid(
                 rowHeights[r] = maxOf(rowHeights[r], placeable.height)
             }
         }
+        val tableHeight = rowHeights.sum()
         val backgroundPlaceables = Array(rows.size) { r ->
             backgrounds[r]?.measure(Constraints.fixed(tableWidth, rowHeights[r]))
         }
@@ -1307,19 +1372,30 @@ private fun TableGrid(
         val rulePlaceables = Array(rows.size) { r ->
             rules[r]?.measure(Constraints.fixed(tableWidth, ruleThickness))
         }
+        val vRulePlaceables = Array(vRules.size) { c ->
+            vRules[c]?.measure(Constraints.fixed(ruleThickness, tableHeight))
+        }
 
-        val tableHeight = rowHeights.sum()
         layout(tableWidth, tableHeight) {
             var y = 0
             for (r in rows.indices) {
                 backgroundPlaceables[r]?.place(0, y)
                 rulePlaceables[r]?.place(0, y + rowHeights[r] - ruleThickness)
-                var x = 0
-                for (c in 0 until columnCount) {
-                    placeables[r][c]?.place(x, y)
-                    x += columnWidths[c]
-                }
                 y += rowHeights[r]
+            }
+            var vx = 0
+            for (c in vRulePlaceables.indices) {
+                vx += columnWidths[c]
+                vRulePlaceables[c]?.place(vx - ruleThickness, 0)
+            }
+            var cy = 0
+            for (r in rows.indices) {
+                var cx = 0
+                for (c in 0 until columnCount) {
+                    placeables[r][c]?.place(cx, cy)
+                    cx += columnWidths[c]
+                }
+                cy += rowHeights[r]
             }
         }
     }
@@ -1429,31 +1505,14 @@ private fun MarkdownInlineText(
     var mathDraws by remember(annotated) { mutableStateOf(emptyList<MathDraw>()) }
     val boxes = codeBoxes
     val draws = mathDraws
-    val inlineCodeFill = remember(colors, searchColors) {
-        searchColors.fg.copy(alpha = if (colors.isDark) 0.07f else 0.045f).compositeOver(colors.inlineCodeBackground)
-    }
-    val inlineCodeStroke = remember(colors, searchColors) {
-        searchColors.border.copy(alpha = if (colors.isDark) 0.48f else 0.36f)
-    }
     val drawBehindText = Modifier.drawBehind {
-        val outerGapPx = CodePillOuterGap.toPx()
         val radius = CornerRadius(CodeRadius.toPx())
-        val stroke = Stroke(width = 0.75.dp.toPx())
         boxes.forEach { box ->
-            val left = box.left + outerGapPx
-            val width = (box.width - outerGapPx * 2f).coerceAtLeast(2f)
             drawRoundRect(
-                color = inlineCodeFill,
-                topLeft = Offset(left, box.top),
-                size = Size(width, box.height),
+                color = colors.inlineCodeBackground,
+                topLeft = Offset(box.left, box.top),
+                size = Size(box.width, box.height),
                 cornerRadius = radius,
-            )
-            drawRoundRect(
-                color = inlineCodeStroke,
-                topLeft = Offset(left, box.top),
-                size = Size(width, box.height),
-                cornerRadius = radius,
-                style = stroke,
             )
         }
         draws.forEach { draw ->
@@ -1602,18 +1661,15 @@ private data class CodeBox(val left: Float, val top: Float, val right: Float, va
     val height: Float get() = bottom - top
 }
 
-/** Measured on the web at the 15px chat size: the box runs 14.8px above its line's baseline and 5.9px under it. */
-private const val CODE_BOX_ABOVE = 0.987f
-private const val CODE_BOX_BELOW = 0.393f
+/** Paseo CodeBackgroundSpan vertical bounds around a 0.84em monospace run, leaving crisp vertical air at 1.45x line height. */
+private const val CODE_BOX_ABOVE = 0.88f
+private const val CODE_BOX_BELOW = 0.30f
 
-/** Horizontal pad on each side of an inline code run (`0.42em`), split between outer breathing room and inner pill padding so CJK and Latin text never crowd the pill. */
-private const val CODE_PAD_EM = 0.42f
+/** Tight horizontal pad on each side of an inline code pill (0.30em). */
+private const val CODE_PAD_EM = 0.30f
 
-/** Outer breathing gap on each side of the drawn inline code pill so adjacent CJK characters never touch the pill border. */
-private val CodePillOuterGap = 1.5.dp
-
-/** `rounded-md`. */
-private val CodeRadius = 6.dp
+/** Paseo-style soft borderless inline code corner radius. */
+private val CodeRadius = 4.dp
 
 private const val CODE_PAD_ID = "hapi-md-code-pad"
 private const val CODE_PAD_TEXT = "\uFFFC"
@@ -1666,23 +1722,20 @@ private class InlineContext(
     fun ordinalOf(node: Node): Int = imageOrdinals[node] ?: nextImageOrdinal()
 
     /**
-     * A link reads as a link at a glance: the theme's link colour, semibold (a
-     * CJK glyph at Medium is indistinguishable from the text around it), and
-     * underlined — colour alone is not enough for a reader with a colour vision
-     * deficiency, and the underline is also what a tap target looks like.
+     * Paseo-style link (`underline: false`): clean accent link color without an
+     * underline cutting across CJK strokes.
      */
     val linkStyles = TextLinkStyles(
         style = SpanStyle(
             color = colors.link,
-            fontWeight = FontWeight.SemiBold,
-            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium,
+            textDecoration = TextDecoration.None,
         ),
     )
-    // Web `.aui-md-code`: monospace at 0.88em in the code foreground; its
-    // background is the box drawn around the run ([appendCodeRun]).
+    // Paseo inline code: quiet 0.84em monospace on a soft borderless fill.
     val codeSpanStyle = SpanStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 0.88.em,
+        fontSize = 0.84.em,
         color = colors.inlineCodeForeground,
     )
 

@@ -20,13 +20,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -128,8 +128,8 @@ private const val COLLAPSE_CHAR_THRESHOLD = 1800
 private const val COLLAPSE_PREVIEW_MIN_LINES = 24
 private const val COLLAPSE_PREVIEW_MAX_CHARS = 2_400
 
-/** The block's corners: rounded like the surfaces around it, a shade softer than a browser chip. */
-private val CodeBlockRadius = 14.dp
+/** Paseo-style clean container corners: crisp 10dp radius framed by a hairline border. */
+private val CodeBlockRadius = 10.dp
 
 /** The code's own top and bottom padding, and the gutter's — they must match or the numbers drift from their lines. */
 private val CodeBodyVertical = 14.dp
@@ -340,7 +340,7 @@ private fun CodeCopyButton(
             .heightIn(min = 22.dp)
             .clip(pillShape)
             .then(
-                if (copiedVisual) Modifier.background(HapiPalette.green500.copy(alpha = 0.14f))
+                if (copiedVisual) Modifier.background(HapiPalette.green500.copy(alpha = 0.10f))
                 else Modifier,
             )
             .clickable(enabled = !copyState.busy, onClickLabel = description) {
@@ -452,45 +452,39 @@ fun CodeBlock(
         formatCodeBadgeLabel(title, language, fallbackLabel)
     }
 
+    val blockShape = RoundedCornerShape(CodeBlockRadius)
+    val frameBorderColor = tokens.border.copy(alpha = 0.55f)
     Box(modifier) {
-        Box(modifier = Modifier.clip(RoundedCornerShape(CodeBlockRadius))) {
+        Box(
+            modifier = Modifier
+                .clip(blockShape)
+                .border(1.dp, frameBorderColor, blockShape),
+        ) {
             Column(
                 modifier = Modifier
                     .background(colors.codeBackground),
             ) {
-            // Sleek header bar: canonical lowercase/title badge pill on the start,
-            // wrap toggle and copy-with-confirmation pill on the end.
+            // Paseo-style compact header bar: plain quiet language/title label on
+            // the start (no nested pill box), wrap and copy actions on the end.
             Row(
                 modifier = Modifier
                     .testTag("code-header")
                     .fillMaxWidth()
                     .background(colors.codeHeaderBackground)
-                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    val badgeShape = RoundedCornerShape(6.dp)
-                    Box(
-                        modifier = Modifier
-                            .testTag("code-lang-badge")
-                            .clip(badgeShape)
-                            .background(tokens.subtleBg)
-                            .border(0.5.dp, tokens.border.copy(alpha = 0.55f), badgeShape)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = codeLabel,
-                            color = colors.codeHeaderForeground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                Text(
+                    text = label,
+                    style = codeLabel,
+                    color = colors.codeHeaderForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("code-lang-badge"),
+                )
                 if (showActions) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         CodeHeaderButton(
@@ -510,6 +504,12 @@ fun CodeBlock(
                     }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(frameBorderColor),
+            )
             Box(
                 modifier = Modifier
                     .testTag("code-body")
@@ -545,14 +545,13 @@ fun CodeBlock(
                                 Text(
                                     text = line.number.toString(),
                                     style = bodyStyle,
-                                    color = tokens.hint.copy(alpha = 0.70f),
+                                    color = tokens.hint.copy(alpha = 0.42f),
                                     textAlign = TextAlign.End,
                                     softWrap = false,
                                     maxLines = 1,
                                     modifier = Modifier
                                         .testTag("code-gutter")
                                         .widthIn(min = gutterMin)
-                                        .background(colors.codeHeaderBackground)
                                         .padding(start = 8.dp, end = 12.dp),
                                 )
                                 Text(
@@ -578,20 +577,18 @@ fun CodeBlock(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                     ) {
-                        // web: a gutter of line numbers as wide as the widest of
-                        // them (three digits at least) plus its padding, on the
-                        // header's fill; then the code at `pl-4 pr-8 pt-3 pb-3`.
+                        // Transparent gutter blended into the code surface, with
+                        // quiet line numbers and clean separation before the code.
                         Row {
                             Text(
                                 text = lineNumbers,
                                 style = bodyStyle,
-                                color = tokens.hint.copy(alpha = 0.70f),
+                                color = tokens.hint.copy(alpha = 0.42f),
                                 textAlign = TextAlign.End,
                                 softWrap = false,
                                 modifier = Modifier
                                     .testTag("code-gutter")
                                     .widthIn(min = gutterWidth(bodyStyle, maxOf(digits(startLine + renderedLines - 1), 3)))
-                                    .background(colors.codeHeaderBackground)
                                     .padding(top = CodeBodyVertical, bottom = CodeBodyVertical, start = 8.dp, end = 12.dp),
                             )
                             Text(
@@ -610,10 +607,15 @@ fun CodeBlock(
             }
             if (canCollapse && userExpanded && showActions) {
                 Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(frameBorderColor),
+                )
+                Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.codeHeaderBackground)
                         .clickable {
                             performCodeTickHaptic(view)
                             userExpanded = false
@@ -630,9 +632,8 @@ fun CodeBlock(
             }
         }
         if (collapsed) {
-            // Soft vertical gradient fading into the code block's background +
-            // centered pill expand bar (interactive when standalone; passive note
-            // when embedded inside a clickable card such as CliOutputBlockView).
+            // Light soft vertical fade + clean borderless expand row (interactive
+            // when standalone; passive note inside a clickable card such as CliOutputBlockView).
             Box(
                 contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier.matchParentSize(),
@@ -645,12 +646,12 @@ fun CodeBlock(
                             Brush.verticalGradient(
                                 listOf(
                                     colors.codeBackground.copy(alpha = 0f),
-                                    colors.codeBackground.copy(alpha = 0.88f),
-                                    colors.codeBackground,
+                                    colors.codeBackground.copy(alpha = 0.78f),
+                                    colors.codeBackground.copy(alpha = 0.98f),
                                 ),
                             ),
                         )
-                        .padding(start = 12.dp, end = 12.dp, top = 44.dp, bottom = 8.dp),
+                        .padding(start = 12.dp, end = 12.dp, top = 40.dp, bottom = 8.dp),
                 ) {
                     val expandText = if (showActions) {
                         stringResource(R.string.berry_md_code_expand, lines)
@@ -662,9 +663,7 @@ fun CodeBlock(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .testTag("code-truncated")
-                            .clip(CircleShape)
-                            .background(colors.codeHeaderBackground)
-                            .border(0.5.dp, tokens.border.copy(alpha = 0.65f), CircleShape)
+                            .clip(RoundedCornerShape(6.dp))
                             .then(
                                 if (showActions) {
                                     Modifier.clickable {
@@ -675,7 +674,7 @@ fun CodeBlock(
                                     Modifier
                                 },
                             )
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         if (showActions) {
                             Icon(
@@ -688,7 +687,7 @@ fun CodeBlock(
                         Text(
                             text = expandText,
                             style = truncatedLabelStyle,
-                            color = tokens.fg.copy(alpha = 0.78f),
+                            color = tokens.hint,
                         )
                     }
                 }

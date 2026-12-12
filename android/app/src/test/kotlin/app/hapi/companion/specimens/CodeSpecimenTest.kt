@@ -273,12 +273,13 @@ class CodeSpecimenTest {
         near(row.bottom + 8.dp, header.top, "the code block 8px under the row")
         near(row.left, header.left, "as wide as the row")
         near(row.right, header.right, "as wide as the row")
-        // Header bar: 8dp top/bottom around the 20dp pill badge (16dp text + 2dp top/bottom).
-        near(8.dp * 2 + 20.dp, header.h(), "a 20px badge pill with 8px above and below")
+        // Paseo compact header bar: 6dp top/bottom around the plain 16dp label (no nested badge pill),
+        // followed by a crisp 0.5dp divider before the code body.
+        near(6.dp * 2 + 16.dp, header.h(), "a compact 16px header label with 6px above and below")
         val label = text("TERMINAL OUTPUT")
-        near(header.left + 22.dp, label.left, "the badge text sits 22px in (14px start + 8px pill pad)")
+        near(header.left + 12.dp, label.left, "the plain label sits 12px in")
         near(header.midY(), label.midY(), "the label on the header's middle")
-        near(header.bottom, body.top, "the body straight under the header")
+        near(header.bottom + 0.5.dp, body.top, "the body sits under the 0.5dp header divider")
         near(14.dp + 16.dp * 10 + 14.dp, body.h(), "ten lines of the output, 14px above and below")
         near(body.bottom + 12.dp, card.bottom, "12px under the body")
         near(header.left, gutter.left, "the gutter starts at the block's edge")
@@ -324,7 +325,7 @@ class CodeSpecimenTest {
         val header = inDialog(hasTestTag("code-header"))
         near(title.bottom + 12.dp, header.top, "the code 12px under the title")
         near(16.dp, box.right - header.right, "16px inside the box")
-        near(8.dp * 2 + 22.dp, header.h(), "22px header actions with 8px above and below")
+        near(6.dp * 2 + 22.dp, header.h(), "22px header actions with 6px above and below")
         val copy = inDialog(hasContentDescription(strings.getString(R.string.chat_copy_full_content)))
         near(header.right - 10.dp, copy.right, "the copy button at the header's end")
         val body = inDialog(hasTestTag("code-body"))

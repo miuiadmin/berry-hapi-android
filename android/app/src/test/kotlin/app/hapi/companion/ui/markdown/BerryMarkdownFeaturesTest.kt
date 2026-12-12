@@ -1,11 +1,14 @@
 package app.hapi.companion.ui.markdown
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -16,14 +19,21 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.test.core.app.ApplicationProvider
 import app.hapi.companion.ui.components.LocalReducedMotion
 import app.hapi.companion.ui.theme.HapiTheme
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.commonmark.node.BlockQuote
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -152,6 +162,46 @@ class BerryMarkdownFeaturesTest {
         compose.onNodeWithTag("md-blockquote-nested", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("Outer quote line").assertIsDisplayed()
         compose.onNodeWithText("Inner nested quote").assertIsDisplayed()
+        // Only the outer quote mounts a copy action so nested quotes never stack duplicate buttons.
+        compose.onAllNodesWithTag("md-blockquote-copy", useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun `blockquote copy action copies clean quote prose without leading markers`() {
+        val md = """
+            > First **quoted** line
+            >
+            > Second `code` line
+        """.trimIndent()
+
+        val parsed = prepareDocument(md)
+        val quoteNode = parsed.document.firstChild as BlockQuote
+        val extracted = extractBlockquotePlainText(quoteNode)
+        assertEquals("First quoted line\n\nSecond code line", extracted)
+        assertFalse(extracted.contains(">"))
+
+        mountMarkdown(md)
+        compose.onNodeWithTag("md-blockquote-copy", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("md-blockquote-copy", useUnmergedTree = true).performClick()
+        compose.runOnIdle {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            assertEquals("First quoted line\n\nSecond code line", clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+    }
+
+    @Test
+    fun `paseo inline links drop underline and inline code uses 0_84em monospace`() {
+        mountMarkdown("Read [文档链接](https://example.org) and run `cargo check`.")
+
+        val node = compose.onNodeWithText("文档链接", substring = true).fetchSemanticsNode()
+        val annotated = node.config.getOrNull(SemanticsProperties.Text)!!.single()
+
+        val link = annotated.getLinkAnnotations(0, annotated.length).single().item as LinkAnnotation.Clickable
+        assertEquals(TextDecoration.None, link.styles?.style?.textDecoration)
+
+        val codeSpan = annotated.spanStyles.first { it.item.fontFamily == FontFamily.Monospace }
+        assertEquals(0.84.em, codeSpan.item.fontSize)
     }
 
     // ----------------------------------------------------------- Rich Table --
