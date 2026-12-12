@@ -600,6 +600,7 @@ internal fun SettingsFieldLabel(label: String, description: String?, modifier: M
 internal fun SettingsRow(
     label: String,
     modifier: Modifier = Modifier,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     description: String? = null,
     value: String? = null,
     enabled: Boolean = true,
@@ -615,23 +616,26 @@ internal fun SettingsRow(
     ) {
         val rowWidth = maxWidth
         Row(
-            modifier = Modifier.heightIn(min = 48.dp).padding(12.dp),
+            modifier = Modifier.heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (leadingIcon != null) {
+                app.hapi.companion.ui.theme.BerryIconChip(icon = leadingIcon)
+            }
             Column(Modifier.weight(1f)) {
                 Text(text = label, style = SettingsLabelStyle, color = tokens.fg)
                 if (description != null) SettingsNote(description)
             }
             if (value != null) {
-                // `max-w-[45%]`: of the row inside its 12px of padding.
                 Text(
                     text = value,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.hapi.hint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = (rowWidth - 24.dp) * 0.45f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.widthIn(max = (rowWidth - 28.dp) * 0.48f),
                 )
             }
             trailing?.invoke()
@@ -645,12 +649,14 @@ internal fun SettingsLinkRow(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     description: String? = null,
     value: String? = null,
 ) {
     SettingsRow(
         label = label,
         modifier = modifier,
+        leadingIcon = leadingIcon,
         description = description,
         value = value,
         onClick = onClick,
@@ -660,21 +666,13 @@ internal fun SettingsLinkRow(
     )
 }
 
-/**
- * A row with the web's switch at its end (`SettingsSwitch`). The web wraps the
- * checkbox in its `<label>`, so the name and the control are one target and a
- * tap anywhere on the label flips it; here the whole row is that target — one
- * `toggleable` node that merges its descendants, which TalkBack reads as
- * "name (and the note under it), switch, on/off" and activates on a tap. The
- * thumb at the end keeps its look but is hidden from accessibility: the row
- * already says everything it would say.
- */
 @Composable
 internal fun SettingsSwitchRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     description: String? = null,
     enabled: Boolean = true,
 ) {
@@ -686,6 +684,7 @@ internal fun SettingsSwitchRow(
             role = Role.Switch,
             onValueChange = onCheckedChange,
         ),
+        leadingIcon = leadingIcon,
         description = description,
         enabled = enabled,
         trailing = {
@@ -849,14 +848,19 @@ private fun SettingsChoiceCell(
     index: Int = 0,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val shape = RoundedCornerShape(8.dp)
+    val shape = BerrySurfaceSpec.ControlShape
+    val selectedBg = tokens.link.copy(alpha = if (tokens.isDark) 0.16f else 0.09f)
     // With a swatch or a dot the cell reads from the left (`text-left`); otherwise it is centered.
     Column(
         modifier = modifier
             .heightIn(min = 38.dp)
             .clip(shape)
-            .background(if (selected) tokens.subtleBg else Color.Transparent)
-            .border(1.dp, if (selected) tokens.link else tokens.border, shape)
+            .background(if (selected) selectedBg else BerrySurfaceSpec.groupedCanvas(tokens))
+            .border(
+                width = if (selected) 1.dp else 0.5.dp,
+                color = if (selected) tokens.link else BerrySurfaceSpec.whisperRim(tokens),
+                shape = shape,
+            )
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             // The border is 1px of the web's cell, inside its padding.
             .padding(1.dp)

@@ -105,7 +105,7 @@ class UsageSpecimenTest {
         assertClose(384.dp, box("43% remaining (57% used)").right, "percentages right")
         assertClose(28.dp, box("Codex").left, "Codex left")
         assertClose(28.dp, box("Not signed in").left, "Not signed in left")
-        assertClose(28.dp, box("Desktop").left, "Desktop left")
+        assertClose(30.dp, box("Desktop").left, "Desktop left")
     }
 
     @Test

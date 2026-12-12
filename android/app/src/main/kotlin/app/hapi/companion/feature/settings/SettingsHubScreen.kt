@@ -364,18 +364,15 @@ private fun SettingsHubGroupSection(
         ) {
             entries.forEachIndexed { index, entry ->
                 if (index > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 52.dp, end = 16.dp),
-                        thickness = 0.5.dp,
-                        color = BerrySurfaceSpec.insetDivider(tokens),
-                    )
+                    app.hapi.companion.ui.theme.BerryInsetDivider(hasLeadingIcon = true)
                 }
                 val resolvedSummary = summaries?.let { s -> entry.summary?.invoke(s) }
                     ?: entry.descriptionRes?.let { stringResource(it) }
-                SettingsHubGroupRow(
+                app.hapi.companion.ui.theme.BerryGroupedRow(
                     icon = settingsCategoryIcon(entry.route),
                     label = stringResource(entry.titleRes),
-                    summary = resolvedSummary,
+                    value = resolvedSummary,
+                    showChevron = true,
                     onClick = { onOpenCategory(entry.route) },
                     modifier = Modifier.testTag("settings-category:${entry.route}"),
                 )

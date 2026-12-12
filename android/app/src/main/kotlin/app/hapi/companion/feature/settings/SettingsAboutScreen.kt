@@ -247,6 +247,7 @@ internal fun SettingsAboutContent(
                 icon = HapiIcons.Info,
                 label = stringResource(R.string.settings_app_version),
                 value = BuildConfig.VERSION_NAME,
+                valueTag = "settings-about-app-version-value",
             )
             BerryAboutInsetDivider()
             // The hub is its own program: its build is what its `/health` names, and the row says so rather than
@@ -262,6 +263,7 @@ internal fun SettingsAboutContent(
                 icon = HapiIcons.ToolCode,
                 label = stringResource(R.string.settings_protocol_version),
                 value = SUPPORTED_PROTOCOL_VERSION.toString(),
+                valueTag = "settings-about-protocol-value",
             )
             BerryAboutInsetDivider()
             BerryPrivacyPolicyRow()
@@ -415,31 +417,13 @@ private fun BerryAboutHero() {
 
 @Composable
 internal fun BerryAboutIconChip(icon: ImageVector, tint: Color = MaterialTheme.hapiTokens.fg.copy(alpha = 0.86f)) {
-    val tokens = MaterialTheme.hapiTokens
-    Box(
-        modifier = Modifier
-            .size(BerryDesign.IconChipSize)
-            .clip(BerryDesign.IconChipShape)
-            .background(BerryDesign.iconChipFill(tokens)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(18.dp),
-        )
-    }
+    app.hapi.companion.ui.theme.BerryIconChip(icon = icon, tint = tint)
 }
 
 /** Text-aligned Berry Design inset hairline (`start = 64.dp` clears the 32dp icon chip + 14dp gap). */
 @Composable
 internal fun BerryAboutInsetDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 64.dp, end = 18.dp),
-        thickness = 0.5.dp,
-        color = BerryDesign.insetDivider(MaterialTheme.hapiTokens),
-    )
+    app.hapi.companion.ui.theme.BerryInsetDivider(hasLeadingIcon = true)
 }
 
 @Composable
@@ -450,56 +434,23 @@ internal fun BerryAboutRow(
     value: String? = null,
     valueColor: Color? = null,
     showChevron: Boolean = false,
+    chevronTag: String? = null,
+    valueTag: String? = null,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val tokens = MaterialTheme.hapiTokens
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BerryAboutIconChip(icon)
-        Spacer(Modifier.width(14.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = tokens.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (value != null) {
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                color = valueColor ?: tokens.hint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(0.85f, fill = false),
-            )
-        }
-        if (trailing != null) {
-            Spacer(Modifier.width(8.dp))
-            trailing()
-        }
-        if (showChevron) {
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                imageVector = HapiIcons.Chevron,
-                contentDescription = null,
-                tint = tokens.hint.copy(alpha = 0.72f),
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
+    app.hapi.companion.ui.theme.BerryGroupedRow(
+        label = label,
+        modifier = modifier,
+        icon = icon,
+        value = value,
+        valueColor = valueColor,
+        showChevron = showChevron,
+        chevronTag = chevronTag,
+        valueTag = valueTag,
+        onClick = onClick,
+        trailing = trailing,
+    )
 }
 
 @Composable
@@ -510,32 +461,13 @@ internal fun BerryAboutActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val tokens = MaterialTheme.hapiTokens
-    val shape = BerryDesign.ControlShape
-    val bg = if (primary) tokens.button else BerryDesign.groupedCanvas(tokens)
-    val fg = if (primary) tokens.buttonText else tokens.fg
-    Box(
-        modifier = modifier
-            .heightIn(min = 44.dp)
-            .clip(shape)
-            .background(bg, shape)
-            .then(if (!primary) Modifier.border(0.5.dp, BerryDesign.whisperRim(tokens), shape) else Modifier)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .then(if (enabled) Modifier else Modifier.alpha(0.5f))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    app.hapi.companion.ui.theme.BerryActionButton(
+        label = label,
+        onClick = onClick,
+        primary = primary,
+        modifier = modifier,
+        enabled = enabled,
+    )
 }
 
 @Composable
@@ -545,6 +477,7 @@ private fun BerryPrivacyPolicyRow() {
         icon = Icons.Outlined.Lock,
         label = stringResource(R.string.privacy_policy),
         showChevron = true,
+        chevronTag = "privacy-policy-chevron",
         onClick = {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://hapi.run/docs/privacy")))
@@ -659,6 +592,7 @@ internal fun SettingsWebsiteRow() {
         value = "hapi.run",
         valueColor = MaterialTheme.hapiTokens.link,
         showChevron = true,
+        chevronTag = "settings-about-website-chevron",
         onClick = { runCatching { uriHandler.openUri("https://hapi.run") } },
         modifier = Modifier.testTag("settings-about-website"),
     )
