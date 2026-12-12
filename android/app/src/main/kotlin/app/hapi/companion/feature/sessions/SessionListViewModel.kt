@@ -393,6 +393,8 @@ data class SessionListUiState(
      * operator's opinion about the saved one.
      */
     val isFiltering: Boolean = false,
+    /** Persisted collapse state for the top Bots section (forced open while filtering). */
+    val botsCollapsed: Boolean = false,
 ) {
     val hasMachineFilters: Boolean get() = machineFilters.size >= 2
     /** The "All" chip's count: every session the machine choices were derived from. */
@@ -1818,6 +1820,15 @@ class SessionListViewModel(
      */
     fun setSectionCollapsed(kind: SessionSectionKind, collapsed: Boolean) {
         val fold = SessionSectionFold.of(kind) ?: return
+        setSectionFold(fold, collapsed)
+    }
+
+    /** Bots section header tap: flip and persist its hub-scoped fold. */
+    fun setBotsSectionCollapsed(collapsed: Boolean) {
+        setSectionFold(SessionSectionFold.BOTS, collapsed)
+    }
+
+    private fun setSectionFold(fold: SessionSectionFold, collapsed: Boolean) {
         if (uiState.value.isFiltering) return
         sectionFolds.value = sectionFolds.value + (fold to collapsed)
         val prefs = groupCollapsePrefs ?: return
@@ -2927,6 +2938,7 @@ class SessionListViewModel(
             pinInProgressMode = pinInProgressMode,
             grouped = grouped,
             isFiltering = filtering,
+            botsCollapsed = sectionCollapsed(SessionSectionFold.BOTS, sectionFolds, filtering),
             unreadCount = SessionBadgeCounter.count(sessions, lastSeen),
             titleSuggestionAvailable = titleSuggestionAvailable,
             isRefreshing = isRefreshing,

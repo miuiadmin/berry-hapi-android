@@ -119,8 +119,12 @@ object ThemeStartup {
             is ThemeSchemeSource.Preset -> source.palette.background.toArgb()
             ThemeSchemeSource.Oled -> HapiTokensOled.bg.toArgb()
             is ThemeSchemeSource.Dynamic ->
-                (if (source.dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context))
-                    .background.toArgb()
+                runCatching {
+                    (if (source.dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context))
+                        .background.toArgb()
+                }.getOrElse {
+                    (if (source.dark) HapiTokensDark else HapiTokensLight).bg.toArgb()
+                }
             ThemeSchemeSource.StaticDark -> HapiTokensDark.bg.toArgb()
             ThemeSchemeSource.StaticLight -> HapiTokensLight.bg.toArgb()
         }

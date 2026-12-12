@@ -2,6 +2,8 @@ package app.hapi.companion.di
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.BuildConfig
 import app.hapi.companion.fcm.AppBadgeNotifier
@@ -120,6 +122,7 @@ data class AuthTerminal(
 /** Process-wide Preferences DataStore (hub roster + app settings + the files page's remembered tab and sort). */
 internal val Context.hapiDataStore by preferencesDataStore(
     name = "hapi_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
     produceMigrations = { context -> listOf(BackupPrefsMigration(context, context.sessionGroupCollapseDataStore)) },
 )
 

@@ -72,7 +72,7 @@ internal fun LatestRelease.checksumsAsset(): ReleaseAsset? =
     assets.firstOrNull { it.name.trim().equals(CHECKSUMS_ASSET_NAME, ignoreCase = true) }
 
 /** `2147483647` is the largest `Int`; a tail longer than this cannot be one. */
-private const val MAX_VERSION_CODE_DIGITS = 9
+private const val MAX_VERSION_CODE_DIGITS = 10
 
 /** Long enough for any real asset name, short enough to refuse a padded one. */
 private const val MAX_ASSET_NAME_LENGTH = 200

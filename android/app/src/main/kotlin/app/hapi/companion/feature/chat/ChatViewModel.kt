@@ -231,6 +231,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -1659,11 +1660,20 @@ class ChatViewModel(
     private val mentionPrefs: MentionPrefs? = null,
     initialTarget: ChatOpenTarget? = null,
 ) {
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) throw throwable
+        runCatching { android.util.Log.w("ChatViewModel", "Uncaught coroutine failure", throwable) }
+    }
+
     // The holder's scope is a Default worker scope, NOT the coordinator's
     // executor. Share its lifetime, but serialize all history/lifecycle state
     // with Compose callbacks. Use queued Main (not Main.immediate), so a
     // synchronous completion cannot clear a job before its handle is assigned.
-    private val uiScope = CoroutineScope(scope.coroutineContext + uiDispatcher)
+    private val uiScope = CoroutineScope(
+        (scope.coroutineContext + uiDispatcher).let { ctx ->
+            if (ctx[CoroutineExceptionHandler] == null) ctx + scopeExceptionHandler else ctx
+        },
+    )
 
     /** The goal-mode banner (web `useGoalModeTransitionBanner`): what is up, and for how long. */
     private val goalBannerState = GoalBannerState(uiScope)
@@ -2196,7 +2206,7 @@ class ChatViewModel(
      * read when it does (web: the page's mutation outlives the page, and
      * `keepalive`).
      */
-    private val wireScope = CoroutineScope(SupervisorJob() + wireDispatcher)
+    private val wireScope = CoroutineScope(SupervisorJob() + wireDispatcher + scopeExceptionHandler)
 
     /** The one that posts what the conversation has waiting, while there is any. */
     private var pipeline: Job? = null

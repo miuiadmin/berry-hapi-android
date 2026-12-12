@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -11,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.data.store.BotListState
@@ -21,8 +25,10 @@ import app.hapi.protocol.wire.BotSummary
 import app.hapi.protocol.wire.CreateBotRequest
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.MachineMetadata
+import app.hapi.protocol.wire.SessionSummary
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -158,7 +164,7 @@ class BotsUiTest {
         compose.onNodeWithTag("create-bot-name-input").performTextReplacement("Ops Bot")
         compose.onNodeWithTag("create-bot-advanced").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Default: ~/.hapi/bots/ops-bot. A leading ~ is resolved on the machine.").assertIsDisplayed()
+        compose.onNodeWithText("Default: ~/.hapi/bots/ops-bot. A leading ~ is resolved on the machine.").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("create-bot-submit").performClick()
         compose.waitForIdle()
         assertEquals(1, requests.size)
@@ -257,6 +263,155 @@ class BotsUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("bots-section-action-error").assertIsDisplayed()
         compose.onNodeWithText("The bot could not be archived.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `BotsSection renders collapsible section header with count no header bot icon and toggles rows`() {
+        val activeBot = BotSummary(
+            id = "b1",
+            name = "Release Manager",
+            machineId = "m1",
+            homeDir = "~/.hapi/bots/release-manager",
+            agent = "claude",
+            homeChatSessionId = "s1",
+            state = "active",
+            machineOnline = true,
+        )
+        val pausedBot = BotSummary(
+            id = "b2",
+            name = "Nightly Triage",
+            machineId = "m1",
+            homeDir = "~/.hapi/bots/nightly",
+            agent = "claude",
+            homeChatSessionId = "s2",
+            state = "paused",
+            machineOnline = true,
+        )
+
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    BotsSection(
+                        state = BotListState.Loaded(listOf(activeBot, pausedBot)),
+                        onOpenSession = {},
+                        onArchiveBot = {},
+                        onRetry = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        val headerNode = compose.onNodeWithTag("section-header-bots").assertIsDisplayed().fetchSemanticsNode()
+        compose.onNodeWithText("Bots").assertIsDisplayed()
+        compose.onNodeWithText("(2)").assertIsDisplayed()
+        // Header carries only the chevron + title + count (no bot icon in the header).
+        assertTrue(headerNode.boundsInRoot.height / density >= 31.5f)
+
+        val rowBounds = compose.onNodeWithTag("bot-row-b1").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val icon1Bounds = compose.onNodeWithTag("bot-row-icon-b1", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("bot-row-icon-b2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Bot icon lives on each row (never in the header), sized 24dp and indented 16dp + 10dp.
+        assertTrue(icon1Bounds.top >= headerNode.boundsInRoot.bottom)
+        assertTrue(abs((rowBounds.left - headerNode.boundsInRoot.left) / density - 16f) <= 1f)
+        assertTrue(abs((icon1Bounds.left - rowBounds.left) / density - 10f) <= 1f)
+        assertTrue(abs(icon1Bounds.width / density - 24f) <= 1f)
+        assertTrue(abs(icon1Bounds.height / density - 24f) <= 1f)
+
+        // Standalone toggle collapses and expands rows on header tap.
+        compose.onNodeWithTag("section-header-bots").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("bot-row-b1").assertDoesNotExist()
+        compose.onNodeWithTag("bot-row-b2").assertDoesNotExist()
+        compose.onNodeWithText("(2)").assertIsDisplayed()
+
+        compose.onNodeWithTag("section-header-bots").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("bot-row-b1").assertIsDisplayed()
+        compose.onNodeWithTag("bot-row-b2").assertIsDisplayed()
+    }
+
+    @Test
+    fun `BotsSection aligns with SessionRow indentation and supports controlled collapse and compact icon size`() {
+        val activeBot = BotSummary(
+            id = "b1",
+            name = "Release Manager",
+            machineId = "m1",
+            homeDir = "~/.hapi/bots/release-manager",
+            agent = "claude",
+            homeChatSessionId = "s1",
+            state = "active",
+            machineOnline = true,
+        )
+        val pinnedRow = SessionRowUi(
+            summary = SessionSummary(id = "s-pin", active = true, globalPinned = true),
+            title = "Pinned chat",
+            projectLabel = "repo/app",
+            worktreeLabel = null,
+            flavor = "claude",
+            unread = false,
+        )
+        var collapsed by mutableStateOf(false)
+        var compact by mutableStateOf(false)
+
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    SessionRows(
+                        sections = listOf(SessionSectionUi(SessionSectionKind.PINNED, listOf(pinnedRow))),
+                        compactRows = compact,
+                        botsCollapsed = collapsed,
+                        botsHeader = {
+                            BotsSection(
+                                state = BotListState.Loaded(listOf(activeBot)),
+                                onOpenSession = {},
+                                onArchiveBot = {},
+                                onRetry = {},
+                                collapsed = collapsed,
+                                onToggleCollapsed = { collapsed = !collapsed },
+                                compactRows = compact,
+                            )
+                        },
+                        nowMs = 0L,
+                        onOpen = { _, _ -> },
+                        onLongPress = { _, _ -> },
+                        onToggleGroup = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        val botsHeaderBounds = compose.onNodeWithTag("section-header-bots").fetchSemanticsNode().boundsInRoot
+        val pinnedHeaderBounds = compose.onNodeWithTag("section-header-pinned").fetchSemanticsNode().boundsInRoot
+        val botRowBounds = compose.onNodeWithTag("bot-row-b1").fetchSemanticsNode().boundsInRoot
+        val sessionRowBounds = compose.onNodeWithTag("session-row-s-pin").fetchSemanticsNode().boundsInRoot
+        val botIconBounds = compose.onNodeWithTag("bot-row-icon-b1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+        // Headers and 16dp-indented rows align pixel-for-pixel with standard sections.
+        assertTrue(abs(botsHeaderBounds.left - pinnedHeaderBounds.left) <= 1f)
+        assertTrue(abs(botRowBounds.left - sessionRowBounds.left) <= 1f)
+        assertTrue(abs((botIconBounds.left - botRowBounds.left) / density - 10f) <= 1f)
+        assertTrue(abs(botIconBounds.width / density - 24f) <= 1f)
+
+        // Compact mode shrinks the row bot icon to 16dp to match compact SessionRow.
+        compact = true
+        compose.waitForIdle()
+        val compactIconBounds = compose.onNodeWithTag("bot-row-icon-b1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(compactIconBounds.width / density - 16f) <= 1f)
+        assertTrue(abs(compactIconBounds.height / density - 16f) <= 1f)
+
+        // Controlled collapse hides rows and keeps the standard 4dp gap above the next section.
+        compose.onNodeWithTag("section-header-bots").performClick()
+        compose.waitForIdle()
+        assertTrue(collapsed)
+        compose.onNodeWithTag("bot-row-b1").assertDoesNotExist()
+        val collapsedBotsHeader = compose.onNodeWithTag("section-header-bots").fetchSemanticsNode().boundsInRoot
+        val nextHeader = compose.onNodeWithTag("section-header-pinned").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs((nextHeader.top - collapsedBotsHeader.bottom) / density - 4f) <= 1f)
     }
 
     @Test

@@ -101,65 +101,65 @@ import kotlin.math.max
  */
 enum class HapiMenuKind { Actions, View }
 
-/** An action menu's measures. */
+/** An action menu's measures (pillowy 24dp floating card with airy rows and soft icon chips). */
 object HapiActionMenuDefaults {
-    val Shape = RoundedCornerShape(8.dp)
-    val ItemShape = RoundedCornerShape(6.dp)
-    val ItemPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 42.dp, bottom = 8.dp)
-    val ItemMinHeight: Dp = 40.dp
+    val Shape = RoundedCornerShape(24.dp)
+    val ItemShape = RoundedCornerShape(14.dp)
+    val ItemPadding = PaddingValues(start = 10.dp, top = 7.dp, end = 24.dp, bottom = 7.dp)
+    val ItemMinHeight: Dp = 46.dp
+    val ItemIconContainer: Dp = 32.dp
     val ItemIcon: Dp = 18.dp
     val ItemSpacing: Dp = 12.dp
-    /** Between two rows of the menu (`gap-1`). */
-    val RowGap: Dp = 4.dp
+    /** Between two rows of the menu. */
+    val RowGap: Dp = 2.dp
     val HeadingStyle: TextStyle = TextStyle(
-        fontSize = 10.sp,
-        lineHeight = 15.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.25.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.sp,
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
     )
 }
 
-/** A view menu's measures. */
+/** A view menu's measures (pillowy 24dp floating card with crisp medium/semibold rows). */
 object HapiMenuDefaults {
-    val Shape = RoundedCornerShape(12.dp)
-    val ItemShape = RoundedCornerShape(8.dp)
-    val ItemPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-    val ItemMinHeight: Dp = 36.dp
-    /** The slot a check mark sits in, at the start of a row (`h-4 w-4`). */
-    val ItemSlot: Dp = 16.dp
-    /** The same slot in a row that can run to two lines (`h-5 w-4`). */
-    val ItemSlotTall: Dp = 20.dp
-    val ItemSpacing: Dp = 8.dp
+    val Shape = RoundedCornerShape(24.dp)
+    val ItemShape = RoundedCornerShape(14.dp)
+    val ItemPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+    val ItemMinHeight: Dp = 44.dp
+    /** The slot a check mark sits in, at the start of a row. */
+    val ItemSlot: Dp = 18.dp
+    /** The same slot in a row that can run to two lines. */
+    val ItemSlotTall: Dp = 22.dp
+    val ItemSpacing: Dp = 12.dp
     val HeadingStyle: TextStyle
-        @Composable get() = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+        @Composable get() = MaterialTheme.typography.bodySmall.copy(
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+        )
 }
 
-/** The menu's box, as the web's: shadow, hairline, canvas, 4px of padding (the hairline laid out inside the shadow). */
+/** Pillowy elevated floating menu surface: 24dp rounded corners, soft wide ambient shadow, whisper-subtle rim. */
 @Composable
 fun HapiMenuSurface(kind: HapiMenuKind, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val tokens = MaterialTheme.hapiTokens
-    val cornerRadius = if (kind == HapiMenuKind.Actions) 8.dp else 12.dp
     val shape = if (kind == HapiMenuKind.Actions) HapiActionMenuDefaults.Shape else HapiMenuDefaults.Shape
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Column(
-        // The tag comes first, so that the node it names is the whole box, its hairline included.
         modifier = modifier
             .testTag(if (kind == HapiMenuKind.Actions) "hapi-action-menu" else "hapi-view-menu")
-            // `shadow-lg` for an action menu, `shadow-xl` for a view menu: Material's 8dp and 16dp are the nearest.
-            .shadow(if (kind == HapiMenuKind.Actions) 8.dp else 16.dp, shape, clip = false)
+            .shadow(
+                elevation = 20.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .clip(shape)
-            .background(tokens.bg, shape)
-            .border(1.dp, tokens.border, shape)
-            .drawWithCache {
-                drawFrostedGlassRim(
-                    cornerRadius = cornerRadius,
-                    isDark = tokens.isDark,
-                    inset = 1.dp,
-                )
-            }
-            // The hairline is part of the box: 1px of it, then the 4px of padding.
-            .padding(1.dp)
-            .padding(4.dp),
+            .background(tokens.dialogBg, shape)
+            .border(0.5.dp, subtleRim, shape)
+            .padding(10.dp),
         content = content,
     )
 }
@@ -336,7 +336,7 @@ fun HapiActionMenuAt(
     content: @Composable ColumnScope.() -> Unit,
 ) = HapiMenuPopup(HapiMenuKind.Actions, expanded, onDismissRequest, anchor, modifier, content)
 
-/** A section's name in a view menu (`SectionLabel`): `px-3 pb-1 pt-2 text-xs font-semibold`, in the hint color. */
+/** A section's name in a view menu: quiet medium hint label with generous breathing room. */
 @Composable
 fun HapiMenuHeading(text: String, modifier: Modifier = Modifier) {
     Text(
@@ -345,15 +345,21 @@ fun HapiMenuHeading(text: String, modifier: Modifier = Modifier) {
         color = MaterialTheme.hapi.hint,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp),
+        modifier = modifier.padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 4.dp),
     )
 }
 
-/** The hairline between two sections of a view menu (`mx-3 my-1 h-px`). */
+/** A whisper-soft hairline separating sections of a menu. */
 @Composable
 fun HapiMenuSeparator(modifier: Modifier = Modifier) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.hapiTokens.divider).then(modifier))
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(MaterialTheme.hapiTokens.divider.copy(alpha = 0.65f))
+                .then(modifier),
+        )
     }
 }
 
@@ -410,11 +416,14 @@ fun HapiMenuItem(
                 }
             }
         }
-        // One line of 14/20: the label's box is 20px tall whatever its script's font.
         Box(Modifier.weight(1f, fill = false)) {
             CompositionLocalProvider(
                 LocalContentColor provides if (enabled) color else color.copy(alpha = 0.38f),
-                LocalTextStyle provides MaterialTheme.typography.bodyMedium,
+                LocalTextStyle provides MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
             ) { text() }
         }
         trailingIcon?.let {
@@ -504,7 +513,7 @@ fun HapiMenuDateRow(
             .clip(HapiMenuDefaults.ItemShape)
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = HapiMenuDefaults.ItemMinHeight)
-            .padding(start = 10.dp, top = 8.dp, end = 8.dp, bottom = 8.dp)
+            .padding(start = 14.dp, top = 10.dp, end = 12.dp, bottom = 10.dp)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(HapiMenuDefaults.ItemSpacing),
@@ -548,25 +557,22 @@ fun HapiMenuDateRow(
 
 // -------------------------------------------------------------- action menus --
 
-/** The heading of an action menu: `px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide`, in the hint color. */
+/** The heading of an action menu: quiet medium hint label. */
 @Composable
 fun HapiActionMenuHeading(modifier: Modifier = Modifier, text: String = stringResource(R.string.session_more_actions)) {
     Text(
-        text = text.uppercase(),
+        text = text,
         style = HapiActionMenuDefaults.HeadingStyle,
         color = MaterialTheme.hapi.hint,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = modifier.padding(horizontal = 14.dp, vertical = 6.dp),
     )
 }
 
 /**
- * One row of an action menu: 40px tall, 12px in on the left and 42 on the
- * right, 6px corners; an 18px [icon] in the hint color, the label at 16/24
- * 12px after it. A row that destroys ([destructive]) is red, icon included;
- * one that cannot be used is at half strength, with [hint] under it
- * (`MenuHint`: 14px in the hint color, 12px in, 8px under).
+ * One row of an action menu: airy 46dp pill-rounded row with a soft tinted
+ * rounded-square icon chip and crisp 15sp Medium label (Qoder-style popup aesthetic).
  */
 @Composable
 fun HapiActionMenuItem(
@@ -581,7 +587,11 @@ fun HapiActionMenuItem(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val tint = if (destructive) HapiPalette.red500 else tokens.fg
-    val glyphTint = if (destructive) HapiPalette.red500 else MaterialTheme.hapi.hint
+    val glyphTint = if (destructive) HapiPalette.red500 else tokens.fg.copy(alpha = 0.85f)
+    val chipFill = when {
+        destructive -> HapiPalette.red500.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+        else -> tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+    }
     Column(modifier.fillMaxWidth().let { if (enabled) it else it.alpha(0.5f) }) {
         Row(
             modifier = Modifier
@@ -594,14 +604,34 @@ fun HapiActionMenuItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(HapiActionMenuDefaults.ItemSpacing),
         ) {
-            Box(Modifier.size(HapiActionMenuDefaults.ItemIcon), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(HapiActionMenuDefaults.ItemIconContainer)
+                    .then(
+                        if (icon != null) {
+                            Modifier.background(chipFill, RoundedCornerShape(10.dp))
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 if (icon != null) {
-                    Icon(imageVector = icon, contentDescription = null, tint = glyphTint, modifier = Modifier.size(HapiActionMenuDefaults.ItemIcon))
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = glyphTint,
+                        modifier = Modifier.size(HapiActionMenuDefaults.ItemIcon),
+                    )
                 }
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
                 color = tint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -614,16 +644,15 @@ fun HapiActionMenuItem(
                 text = hint,
                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp),
                 color = MaterialTheme.hapi.hint,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).widthIn(max = 288.dp),
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp).widthIn(max = 288.dp),
             )
         }
     }
 }
 
 /**
- * One row of an action menu whose label is not a plain string — as
- * [HapiActionMenuItem], with [text] composed by the caller; [icon] goes in
- * the 18px slot (empty when null, so labels still line up).
+ * One row of an action menu whose label is not a plain string — matching
+ * [HapiActionMenuItem] with soft icon chip and 15sp Medium typography.
  */
 @Composable
 fun HapiActionMenuRow(
@@ -635,8 +664,12 @@ fun HapiActionMenuRow(
     enabled: Boolean = true,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val hint = MaterialTheme.hapi.hint
     val color = if (destructive) HapiPalette.red500 else tokens.fg
+    val glyphTint = if (destructive) HapiPalette.red500 else tokens.fg.copy(alpha = 0.85f)
+    val chipFill = when {
+        destructive -> HapiPalette.red500.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+        else -> tokens.subtleBg.copy(alpha = if (tokens.isDark) 0.9f else 0.72f)
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -649,13 +682,22 @@ fun HapiActionMenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(HapiActionMenuDefaults.ItemSpacing),
     ) {
-        Box(Modifier.size(HapiActionMenuDefaults.ItemIcon), contentAlignment = Alignment.Center) {
-            if (icon != null) CompositionLocalProvider(LocalContentColor provides hint) { icon() }
+        Box(
+            modifier = Modifier
+                .size(HapiActionMenuDefaults.ItemIconContainer)
+                .then(if (icon != null) Modifier.background(chipFill, RoundedCornerShape(10.dp)) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (icon != null) CompositionLocalProvider(LocalContentColor provides glyphTint) { icon() }
         }
         Box(Modifier.weight(1f, fill = false)) {
             CompositionLocalProvider(
                 LocalContentColor provides if (enabled) color else color.copy(alpha = 0.38f),
-                LocalTextStyle provides MaterialTheme.typography.bodyLarge,
+                LocalTextStyle provides MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
             ) { text() }
         }
     }

@@ -2,6 +2,7 @@ package app.hapi.companion
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -185,6 +186,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -760,6 +762,7 @@ fun HapiNavigation() {
         popExitTransition = { HapiMotion.popExit(reduced) },
     ) {
         composable(Routes.SHARE, arguments = listOf(navArgument("requestId") { type = NavType.StringType })) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val batch = shares.find { it.id == entry.arguments?.getString("requestId") } ?: return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             val holder = viewModel<ShareViewModelHolder>(factory = viewModelFactory { ShareViewModelHolder() })
@@ -799,7 +802,8 @@ fun HapiNavigation() {
                 },
             )
         }
-        composable(Routes.HOME) {
+        composable(Routes.HOME) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val activeHubUrl = registryState.activeHubUrl ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val scope = rememberCoroutineScope()
@@ -876,7 +880,8 @@ fun HapiNavigation() {
             }
         }
 
-        composable(Routes.BROWSE) {
+        composable(Routes.BROWSE) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             key(hubGraph) {
                 HomeBrowseRoute(
@@ -892,7 +897,8 @@ fun HapiNavigation() {
             }
         }
 
-        composable(Routes.SETTINGS) {
+        composable(Routes.SETTINGS) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             if (LocalWideSettings.current) {
                 SettingsDisplayRoute(graph, hubGraph, onBack = { navController.popBackStack() })
@@ -909,7 +915,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_GENERAL) {
+        composable(Routes.SETTINGS_GENERAL) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<SettingsViewModelHolder>(
                 key = "settingsGeneral:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -923,7 +930,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_CHAT) {
+        composable(Routes.SETTINGS_CHAT) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             // Same app-wide-prefs subpage shape as Display (per-hub key only
             // so a hub swap rebuilds the holder from DataStore).
@@ -937,7 +945,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_SHORTCUTS) {
+        composable(Routes.SETTINGS_SHORTCUTS) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<ShortcutsViewModelHolder>(
                 key = "settingsShortcuts:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -949,7 +958,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_MACHINES) {
+        composable(Routes.SETTINGS_MACHINES) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<MachinesViewModelHolder>(
                 key = "settingsMachines:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -984,18 +994,21 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_DISPLAY) {
+        composable(Routes.SETTINGS_DISPLAY) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             SettingsDisplayRoute(graph, hubGraph, onBack = { navController.popBackStack() })
         }
 
-        composable(Routes.SETTINGS_ABOUT) {
+        composable(Routes.SETTINGS_ABOUT) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             val backup = remember(hubGraph) { graph.settingsBackupGateway(hubGraph.hubUrl) }
             key(hubGraph) { SettingsAboutScreen(backup, onBack = { navController.popBackStack() }) }
         }
 
-        composable(Routes.SETTINGS_PASSKEYS) {
+        composable(Routes.SETTINGS_PASSKEYS) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<PasskeysViewModelHolder>(
                 key = "settingsPasskeys:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -1007,7 +1020,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_MODELS) {
+        composable(Routes.SETTINGS_MODELS) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<ModelCatalogViewModelHolder>(
                 key = "settingsModels:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -1019,7 +1033,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_VOICE) {
+        composable(Routes.SETTINGS_VOICE) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<VoiceSettingsViewModelHolder>(
                 key = "settingsVoice:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -1033,7 +1048,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_VOICE_VOICES) {
+        composable(Routes.SETTINGS_VOICE_VOICES) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<VoiceSettingsViewModelHolder>(
                 key = "settingsVoice:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -1045,7 +1061,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_VOICE_ADVANCED) {
+        composable(Routes.SETTINGS_VOICE_ADVANCED) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<VoiceSettingsViewModelHolder>(
                 key = "settingsVoice:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -1057,7 +1074,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_USAGE) {
+        composable(Routes.SETTINGS_USAGE) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<UsageViewModelHolder>(
                 key = "settingsUsage:${hubGraph.hubUrl}:${hubGraph.instanceId}",
@@ -1069,7 +1087,8 @@ fun HapiNavigation() {
             )
         }
 
-        composable(Routes.SETTINGS_STORAGE) {
+        composable(Routes.SETTINGS_STORAGE) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             // Keyed per hub GRAPH (not only URL): a same-URL re-pair (new
             // credentials, e.g. an owner→non-owner namespace change) builds a
@@ -1090,6 +1109,7 @@ fun HapiNavigation() {
             route = Routes.CHAT,
             arguments = chatNavArguments,
         ) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             // NavHost can still compose the outgoing chat after the Hub graph
@@ -1097,7 +1117,9 @@ fun HapiNavigation() {
             if (!entry.isChatFromHub(hubGraph.hubUrl)) return@composable
             if (entry.chatSourceHub() == null) {
                 if (navController.currentBackStackEntry !== entry) return@composable
-                SideEffect { entry.bindChatSourceHub(hubGraph.hubUrl) }
+                SideEffect {
+                    if (entry.isViewModelOwnerAlive()) entry.bindChatSourceHub(hubGraph.hubUrl)
+                }
             }
             val appContext = LocalContext.current.applicationContext
             val routeTarget = entry.chatOpenTarget()
@@ -1313,6 +1335,7 @@ fun HapiNavigation() {
             route = Routes.TERMINAL,
             arguments = sessionPageNavArguments,
         ) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             val appContext = LocalContext.current.applicationContext
@@ -1373,6 +1396,7 @@ fun HapiNavigation() {
             route = Routes.FILES,
             arguments = sessionPageNavArguments,
         ) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val filesContext = LocalContext.current
@@ -1519,6 +1543,7 @@ fun HapiNavigation() {
                 sidebarNavArgument,
             ),
         ) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val encodedPath = entry.arguments?.getString("path")
@@ -1589,6 +1614,7 @@ fun HapiNavigation() {
             route = Routes.SCRATCHLIST,
             arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
         ) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val appContext = LocalContext.current.applicationContext
@@ -1667,6 +1693,7 @@ fun HapiNavigation() {
                 sidebarNavArgument,
             ),
         ) { entry ->
+            if (!entry.isViewModelOwnerAlive()) return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val machineId = entry.arguments?.getString("machineId")
             val directory = entry.arguments?.getString("directory")
@@ -1727,6 +1754,7 @@ fun HapiNavigation() {
 
         navigation(startDestination = Routes.PAIRING_LANDING, route = Routes.PAIRING) {
             composable(Routes.PAIRING_LANDING) { entry ->
+                if (!entry.isViewModelOwnerAlive()) return@composable
                 val viewModel = pairingViewModel(navController, entry) ?: return@composable
                 val state by viewModel.state.collectAsState()
                 val prefill by viewModel.prefill.collectAsState()
@@ -1784,6 +1812,7 @@ fun HapiNavigation() {
             }
 
             composable(Routes.PAIRING_SCAN) { entry ->
+                if (!entry.isViewModelOwnerAlive()) return@composable
                 val viewModel = pairingViewModel(navController, entry) ?: return@composable
                 val state by viewModel.state.collectAsState()
                 NavigateHomeOnSuccess(navController, state)
@@ -1798,6 +1827,7 @@ fun HapiNavigation() {
             }
 
             composable(Routes.PAIRING_MANUAL) { entry ->
+                if (!entry.isViewModelOwnerAlive()) return@composable
                 val viewModel = pairingViewModel(navController, entry) ?: return@composable
                 val state by viewModel.state.collectAsState()
                 // A deep link that landed on the pairing graph before this screen
@@ -1819,6 +1849,7 @@ fun HapiNavigation() {
             }
 
             composable(Routes.PAIRING_PASSKEY) { entry ->
+                if (!entry.isViewModelOwnerAlive()) return@composable
                 val viewModel = pairingViewModel(navController, entry) ?: return@composable
                 val state by viewModel.state.collectAsState()
                 val prefill by viewModel.prefill.collectAsState()
@@ -2245,6 +2276,12 @@ private suspend fun AppGraph.runShareAction(action: suspend () -> Unit) {
     }
 }
 
+private fun holderExceptionHandler(tag: String) = CoroutineExceptionHandler { _, t ->
+    if (t !is CancellationException) {
+        runCatching { Log.e("HapiNav", "Unhandled coroutine error in $tag", t) }
+    }
+}
+
 private data class ShareModels(val sessions: SessionListViewModel, val target: ShareTargetController)
 
 private class ShareViewModelHolder : ViewModel() {
@@ -2256,7 +2293,9 @@ private class ShareViewModelHolder : ViewModel() {
         models?.takeIf { graph === hub }?.let { return it }
         models?.sessions?.stop()
         scope?.cancel()
-        val nextScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val nextScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default + holderExceptionHandler("ShareViewModelHolder"),
+        )
         scope = nextScope
         graph = hub
         val gateway = object : ShareSessionGateway {
@@ -2311,7 +2350,9 @@ private class SessionListViewModelHolder : ViewModel() {
         prefetcher?.stop()
         model?.stop()
         scope?.cancel()
-        val nextScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val nextScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default + holderExceptionHandler("SessionListViewModelHolder"),
+        )
         graph = hubGraph
         scope = nextScope
         prefetcher = app.hapi.companion.feature.sessions.EagerSessionPrefetcher(
@@ -2546,12 +2587,15 @@ internal fun NavHostController.navigateHubChat(
         // pairing. A new target must not reuse the old holder's consumed state.
         if (target != null) launchSingleTop = false
     }
-    currentBackStackEntry?.takeIf { it.destination.route == Routes.CHAT }?.bindChatSourceHub(hubUrl)
+    currentBackStackEntry
+        ?.takeIf { it.destination.route == Routes.CHAT && it.isViewModelOwnerAlive() }
+        ?.bindChatSourceHub(hubUrl)
 }
 
 private fun NavBackStackEntry.chatSourceHub(): String? = savedStateHandle.get<String>(CHAT_SOURCE_HUB)
 
 private fun NavBackStackEntry.bindChatSourceHub(hubUrl: String) {
+    if (!isViewModelOwnerAlive()) return
     savedStateHandle[CHAT_SOURCE_HUB] = hubUrl
 }
 
@@ -2568,7 +2612,7 @@ internal fun NavBackStackEntry.isViewModelOwnerAlive(): Boolean =
     lifecycle.currentState.isAtLeast(Lifecycle.State.CREATED)
 
 internal fun NavBackStackEntry.isChatFromHub(hubUrl: String): Boolean {
-    if (lifecycle.currentState == Lifecycle.State.DESTROYED) return false
+    if (!isViewModelOwnerAlive()) return false
     // Plain routes from older saved stacks / Hub toasts can claim the active
     // Hub on their first render. Never invent a source for an existing target.
     return chatSourceHub()?.let { it == hubUrl } ?: (chatOpenTarget() == null)
@@ -2600,7 +2644,9 @@ private class ChatViewModelHolder(
      */
     catalogEditor: (suspend () -> Boolean)? = { settingsAuthValue(hubGraph)?.let(::isOwnerNamespace) == true },
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("ChatViewModelHolder"),
+    )
 
     val viewModel = ChatViewModel(
         sessionId = sessionId,
@@ -2748,7 +2794,9 @@ private class TerminalViewModelHolder(
     sessionId: String,
     fontPrefs: TerminalFontPrefs,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("TerminalViewModelHolder"),
+    )
 
     private var gateway: SocketIoTerminalGateway? = null
 
@@ -2814,7 +2862,9 @@ private class FilesViewModelHolder(
     tabPrefs: FilesTabPrefs,
     expandPrefs: DirectoryExpandPrefs,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("FilesViewModelHolder"),
+    )
 
     val viewModel = FilesViewModel(
         sessionId = sessionId,
@@ -2847,7 +2897,9 @@ private class FileViewerViewModelHolder(
     strings: FileViewerStrings,
     workspacePath: String? = null,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("FileViewerViewModelHolder"),
+    )
 
     val viewModel = FileViewerViewModel(
         sessionId = sessionId,
@@ -2883,7 +2935,9 @@ private fun SettingsDisplayRoute(graph: AppGraph, hubGraph: HubGraph, onBack: ()
 }
 
 private class DisplayViewModelHolder(graph: AppGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("DisplayViewModelHolder"),
+    )
     val viewModel = DisplayViewModel(graph.displayPrefs, scope)
 
     override fun onCleared() {
@@ -2892,7 +2946,9 @@ private class DisplayViewModelHolder(graph: AppGraph) : ViewModel() {
 }
 
 private class ChatSettingsViewModelHolder(graph: AppGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("ChatSettingsViewModelHolder"),
+    )
     val viewModel = ChatSettingsViewModel(graph.chatPrefs, scope)
 
     override fun onCleared() {
@@ -2901,7 +2957,9 @@ private class ChatSettingsViewModelHolder(graph: AppGraph) : ViewModel() {
 }
 
 private class ShortcutsViewModelHolder(graph: AppGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("ShortcutsViewModelHolder"),
+    )
     val viewModel = ShortcutsViewModel(graph.chatShortcutsPrefs, scope)
 
     override fun onCleared() {
@@ -2910,7 +2968,9 @@ private class ShortcutsViewModelHolder(graph: AppGraph) : ViewModel() {
 }
 
 private class ModelCatalogViewModelHolder(hubGraph: HubGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("ModelCatalogViewModelHolder"),
+    )
     val viewModel = ModelCatalogViewModel(hubGraph.session.api, scope)
 
     override fun onCleared() {
@@ -2919,7 +2979,9 @@ private class ModelCatalogViewModelHolder(hubGraph: HubGraph) : ViewModel() {
 }
 
 private class VoiceSettingsViewModelHolder(graph: AppGraph, hubGraph: HubGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("VoiceSettingsViewModelHolder"),
+    )
     private val player = AndroidVoicePreviewPlayer()
     val viewModel = VoiceSettingsViewModel(
         voicePrefs = graph.voicePrefs,
@@ -2944,7 +3006,9 @@ private class VoiceSettingsViewModelHolder(graph: AppGraph, hubGraph: HubGraph) 
 }
 
 private class MachinesViewModelHolder(hubGraph: HubGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("MachinesViewModelHolder"),
+    )
 
     val viewModel = MachinesViewModel(
         machineStore = hubGraph.machineStore,
@@ -3004,7 +3068,9 @@ private class SettingsViewModelHolder(
     /** The hub directory skips General's `/health` probe. */
     probeHealth: Boolean = true,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("SettingsViewModelHolder"),
+    )
 
     val viewModel = SettingsViewModel(
         themePrefs = graph.themePrefs,
@@ -3031,7 +3097,9 @@ private class SettingsViewModelHolder(
 }
 
 private class PasskeysViewModelHolder(hubGraph: HubGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("PasskeysViewModelHolder"),
+    )
 
     val viewModel = PasskeysViewModel(
         gateway = object : PasskeysGateway {
@@ -3052,7 +3120,9 @@ private class PasskeysViewModelHolder(hubGraph: HubGraph) : ViewModel() {
 }
 
 private class UsageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("UsageViewModelHolder"),
+    )
 
     val viewModel = UsageViewModel(
         gateway = hubGraph.session.api::getUsageSummary,
@@ -3068,7 +3138,9 @@ private class UsageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
 }
 
 private class StorageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("StorageViewModelHolder"),
+    )
 
     val viewModel = StorageViewModel(
         gateway = hubGraph.session.api::getSqliteStorageUsage,
@@ -3086,7 +3158,9 @@ private class ScratchlistViewModelHolder(
     sessionId: String,
     appContext: Context,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("ScratchlistViewModelHolder"),
+    )
 
     val viewModel = ScratchlistViewModel(
         sessionId = sessionId,
@@ -3114,7 +3188,9 @@ private class NewSessionViewModelHolder(
     strings: NewSessionStrings,
     importStrings: (LocalImportFlavor) -> LocalImportStrings,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + holderExceptionHandler("NewSessionViewModelHolder"),
+    )
 
     val viewModel = NewSessionViewModel(
         gateway = ApiNewSessionGateway(hubGraph.session.api),

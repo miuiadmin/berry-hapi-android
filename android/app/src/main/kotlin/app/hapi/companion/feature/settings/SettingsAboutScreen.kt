@@ -1,10 +1,22 @@
 package app.hapi.companion.feature.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,12 +28,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.BuildConfig
+import app.hapi.companion.CrashLogEntry
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.di.localizedForAppLanguage
@@ -76,6 +92,11 @@ internal fun SettingsAboutScreen(gateway: SettingsBackupGateway, onBack: () -> U
         )
     }
     val updateState by updates.state.collectAsState()
+
+    var crashLog by remember(context) { mutableStateOf<CrashLogEntry?>(null) }
+    LaunchedEffect(context) {
+        crashLog = withContext(Dispatchers.IO) { CrashLogStore.read(context) }
+    }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -132,6 +153,27 @@ internal fun SettingsAboutScreen(gateway: SettingsBackupGateway, onBack: () -> U
             onRetry = updates::retry,
             onOpenInstallSettings = { graph.updateInstaller.openUnknownSourcesSettings() },
         ),
+        crashLog = crashLog,
+        onCopyCrashLog = {
+            val entry = crashLog
+            if (entry != null) {
+                val copied = runCatching {
+                    val manager = context.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+                    manager.setPrimaryClip(ClipData.newPlainText("HAPI", entry.content))
+                    true
+                }.getOrDefault(false)
+                if (copied) {
+                    toasts.show(HapiToastWords(title = context.getString(R.string.berry_crash_copied)))
+                }
+            }
+        },
+        onClearCrashLog = {
+            crashLog = null
+            scope.launch(Dispatchers.IO) {
+                CrashLogStore.clear(context)
+            }
+            toasts.show(HapiToastWords(title = context.getString(R.string.berry_crash_cleared)))
+        },
         onExportBackup = {
             error = null
             try {
@@ -162,6 +204,10 @@ internal fun SettingsAboutContent(
     hubBuild: AboutHubBuild = AboutHubBuild.Unknown,
     /** The "check for update" card; null leaves it out (a preview or a test that is only about transfers). */
     update: UpdatePanel? = null,
+    /** Last recorded crash log; null leaves the card out completely. */
+    crashLog: CrashLogEntry? = null,
+    onCopyCrashLog: () -> Unit = {},
+    onClearCrashLog: () -> Unit = {},
 ) {
     SettingsPage(
         title = stringResource(R.string.settings_section_about),
@@ -188,6 +234,13 @@ internal fun SettingsAboutContent(
         // The app's own upgrade path: the fork publishes APKs to a public release
         // feed, and this build compares their version code with its own.
         if (update != null) SettingsUpdateSection(update)
+        if (crashLog != null) {
+            SettingsCrashLogSection(
+                entry = crashLog,
+                onCopy = onCopyCrashLog,
+                onClear = onClearCrashLog,
+            )
+        }
         SettingsSection(title = null) {
             SettingsRow(
                 label = stringResource(R.string.settings_about_backup_title),
@@ -207,6 +260,76 @@ internal fun SettingsAboutContent(
                     ),
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsCrashLogSection(
+    entry: CrashLogEntry,
+    onCopy: () -> Unit,
+    onClear: () -> Unit,
+) {
+    var expanded by rememberSaveable(entry.timestampIso, entry.summary) { mutableStateOf(false) }
+    val tokens = MaterialTheme.hapiTokens
+    SettingsSection(
+        title = stringResource(R.string.berry_crash_title),
+        modifier = Modifier.testTag("settings-crash-section"),
+    ) {
+        SettingsRow(
+            label = entry.summary,
+            description = entry.timestampIso.takeIf { it.isNotBlank() },
+            onClick = { expanded = !expanded },
+            trailing = {
+                Text(
+                    text = stringResource(if (expanded) R.string.berry_crash_collapse else R.string.berry_crash_expand),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.link,
+                )
+            },
+            modifier = Modifier.testTag("settings-crash-summary"),
+        )
+        if (expanded) {
+            SettingsDivider()
+            val boxShape = RoundedCornerShape(8.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .heightIn(max = 260.dp)
+                    .clip(boxShape)
+                    .background(tokens.codeBg)
+                    .border(1.dp, tokens.border, boxShape)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(10.dp)
+                    .testTag("settings-crash-stack"),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = entry.content,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = tokens.fg,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSmallButton(
+                label = stringResource(R.string.berry_crash_copy),
+                onClick = onCopy,
+                modifier = Modifier.testTag("settings-crash-copy"),
+            )
+            SettingsSmallButton(
+                label = stringResource(R.string.berry_crash_clear),
+                onClick = onClear,
+                modifier = Modifier.testTag("settings-crash-clear"),
+            )
         }
     }
 }

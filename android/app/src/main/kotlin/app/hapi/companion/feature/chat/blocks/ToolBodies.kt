@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
 import app.hapi.companion.feature.chat.MessagePageBudget
 import app.hapi.companion.feature.chat.PagedTextContent
 import app.hapi.companion.feature.chat.displayPath
@@ -1754,8 +1755,13 @@ private fun ChecklistLine(state: ChecklistState, text: String, modifier: Modifie
 @Composable
 private fun DetailsBlock(key: Any, summary: String, tag: String, content: @Composable () -> Unit) {
     var open by rememberSaveable(key, summary) { mutableStateOf(false) }
+    val onCardExpand = LocalOnTranscriptCardExpand.current
     TextButton(
-        onClick = { open = !open },
+        onClick = {
+            val next = !open
+            if (next) onCardExpand?.invoke()
+            open = next
+        },
         contentPadding = PaddingValues(start = 0.dp, end = 12.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.hapi.textSecondary),
         modifier = Modifier.testTag(tag),

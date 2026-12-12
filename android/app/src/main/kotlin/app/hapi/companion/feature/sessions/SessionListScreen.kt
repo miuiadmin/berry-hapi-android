@@ -543,6 +543,9 @@ fun SessionListScreen(
                                     onArchiveBot = viewModel::archiveBot,
                                     onRetry = viewModel::refreshBots,
                                     modifier = Modifier.padding(horizontal = 6.dp),
+                                    collapsed = state.botsCollapsed,
+                                    onToggleCollapsed = { viewModel.setBotsSectionCollapsed(!state.botsCollapsed) },
+                                    compactRows = state.compactRows,
                                 )
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -609,8 +612,10 @@ fun SessionListScreen(
                             // The hub's clock, not the phone's: every "3m ago" and every stale job on these rows.
                             clockNow = viewModel::nowMillis,
                             claimClockNow = viewModel::hubNowMillis,
-                            botsHeader = if (showBotsSection) {
+                            botsCollapsed = state.botsCollapsed,
+                            botsHeader = if (showBotsSection && hasVisibleBotsSection(botListState)) {
                                 {
+                                    val skipAnchor = LocalSkipNextListAnchor.current
                                     BotsSection(
                                         state = botListState,
                                         onOpenSession = { sessionId ->
@@ -620,6 +625,12 @@ fun SessionListScreen(
                                         },
                                         onArchiveBot = viewModel::archiveBot,
                                         onRetry = viewModel::refreshBots,
+                                        collapsed = state.botsCollapsed,
+                                        onToggleCollapsed = {
+                                            skipAnchor?.invoke()
+                                            viewModel.setBotsSectionCollapsed(!state.botsCollapsed)
+                                        },
+                                        compactRows = state.compactRows,
                                     )
                                 }
                             } else {
@@ -1527,7 +1538,9 @@ internal fun structureFingerprint(
     previewLimit: Int,
     selectedSessionId: String?,
     keepUnreadSessionsVisible: Boolean,
+    botsCollapsed: Boolean = false,
 ): String = buildString {
+    append(if (botsCollapsed) "B;" else "b;")
     append(if (pinnedCollapsed) "P;" else "p;")
     append(if (inProgressCollapsed) "I;" else "i;")
     append(if (searching) "S;" else "s;")
@@ -1670,6 +1683,8 @@ internal fun SessionRows(
     compactRows: Boolean = false,
     /** Show corner presence badge on session icon (web default `true`). */
     showPresenceBadge: Boolean = true,
+    /** Collapsed state of the top Bots section (part of list structure for scroll anchoring). */
+    botsCollapsed: Boolean = false,
     /** Optional top Bots section header rendered above session sections. */
     botsHeader: (@Composable () -> Unit)? = null,
     /** A fixed clock, for specimens; null = the list's own, ticked once a minute. */
@@ -1709,27 +1724,45 @@ internal fun SessionRows(
     // with whatever landed at that index instead of staying with what the
     // reader was looking at.
     //
-    // The snapshot is taken here, in the recomposition that carries the new
-    // sections, while `layoutInfo` still describes the old ones; the
-    // correction runs once the new rows have measured, and only when the
-    // reader is not scrolling themselves (a correction never fights a
-    // finger). At the very top nothing is held (web `scrollTop <= 0`).
-    val structure = remember(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible) {
-        structureFingerprint(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible)
+    // User-initiated fold/unfold taps bypass the anchor correction so sections
+    // expand naturally downward from the tapped header with zero scroll jump.
+    val structure = remember(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible, botsCollapsed) {
+        structureFingerprint(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible, botsCollapsed)
     }
     var anchoredStructure by remember { mutableStateOf<String?>(null) }
     var pendingAnchor by remember { mutableStateOf<ListAnchorSnapshot?>(null) }
+    var skipNextAnchorCorrection by remember { mutableStateOf(false) }
+    val markManualStructureChange: () -> Unit = {
+        skipNextAnchorCorrection = true
+        pendingAnchor = null
+    }
+    var foldRestoreTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var foldRestoreSeq by remember { mutableStateOf(0) }
     if (structure != anchoredStructure) {
         anchoredStructure = structure
-        // Read without observation: a plain read of `layoutInfo` in
-        // composition would subscribe the whole list to every scroll frame.
-        pendingAnchor = Snapshot.withoutReadObservation {
-            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
-                null
-            } else {
-                anchorSnapshot(listState.layoutInfo)
+        if (skipNextAnchorCorrection) {
+            skipNextAnchorCorrection = false
+            pendingAnchor = null
+        } else {
+            // Read without observation: a plain read of `layoutInfo` in
+            // composition would subscribe the whole list to every scroll frame.
+            pendingAnchor = Snapshot.withoutReadObservation {
+                if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                    null
+                } else {
+                    anchorSnapshot(listState.layoutInfo)
+                }
             }
         }
+    }
+    LaunchedEffect(skipNextAnchorCorrection) {
+        if (!skipNextAnchorCorrection) return@LaunchedEffect
+        // If a tap caused no structural change (e.g. a filter keeps sections
+        // forced open), clear the one-shot suppression so a subsequent SSE
+        // reorder still anchors normally.
+        withFrameNanos { }
+        withFrameNanos { }
+        skipNextAnchorCorrection = false
     }
     LaunchedEffect(structure) {
         val snapshot = pendingAnchor ?: return@LaunchedEffect
@@ -1742,6 +1775,19 @@ internal fun SessionRows(
         val correction = anchorScrollCorrection(snapshot.anchors, listState.layoutInfo.visibleItemsInfo)
         if (correction != null && correction != 0f) listState.scrollBy(correction)
     }
+    LaunchedEffect(foldRestoreSeq) {
+        val (targetIndex, targetOffset) = foldRestoreTarget ?: return@LaunchedEffect
+        foldRestoreTarget = null
+        if (!listState.isScrollInProgress) {
+            listState.scrollToItem(targetIndex, targetOffset)
+        }
+        withFrameNanos { }
+        if (!listState.isScrollInProgress &&
+            (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != targetOffset)
+        ) {
+            listState.scrollToItem(targetIndex, targetOffset)
+        }
+    }
 
     CompositionLocalProvider(
         LocalSessionRowDisplayPrefs provides SessionRowDisplayPrefs(
@@ -1749,18 +1795,20 @@ internal fun SessionRows(
             showPresenceBadge = showPresenceBadge,
         ),
         LocalSmoothListIndicators provides smoothIndicators,
+        LocalSkipNextListAnchor provides markManualStructureChange,
     ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 6.dp, end = 8.dp, bottom = 8.dp),
     ) {
+        var sectionsSoFar = 0
         if (botsHeader != null) {
+            sectionsSoFar++
             item(key = "bots-section-header", contentType = { HEADER }) {
                 botsHeader()
             }
         }
-        var sectionsSoFar = 0
         // `gap-1`: 4px before every section but the first.
         fun gap(key: String) {
             if (sectionsSoFar++ > 0) item(key = "gap-$key", contentType = { SPACER }) { Spacer(Modifier.height(4.dp)) }
@@ -1776,7 +1824,10 @@ internal fun SessionRows(
                             collapsed = pinnedCollapsed,
                             forcedOpen = searching,
                             pinned = true,
-                            onToggle = { onToggleSection(SessionSectionKind.PINNED, !pinnedCollapsed) },
+                            onToggle = {
+                                if (!searching) markManualStructureChange()
+                                onToggleSection(SessionSectionKind.PINNED, !pinnedCollapsed)
+                            },
                         )
                     }
                     // `ml-3 pl-1 py-1 gap-0.5`: the rows 2px apart, 4px above
@@ -1825,7 +1876,10 @@ internal fun SessionRows(
                             collapsed = inProgressCollapsed,
                             forcedOpen = searching,
                             pulsingDot = true,
-                            onToggle = { onToggleSection(SessionSectionKind.IN_PROGRESS, !inProgressCollapsed) },
+                            onToggle = {
+                                if (!searching) markManualStructureChange()
+                                onToggleSection(SessionSectionKind.IN_PROGRESS, !inProgressCollapsed)
+                            },
                         )
                     }
                     if (!inProgressCollapsed || searching) {
@@ -1905,28 +1959,28 @@ internal fun SessionRows(
                     val key = section.key.orEmpty()
                     val rows = section.rows
                     gap(key)
-                    // Sticky over the rows that scroll under it (web `sticky
-                    // top-0 z-10 bg-[bg]`). Keyed by the GROUP key, not the
-                    // title — two machines sharing a directory name would
-                    // collide on a title-derived key.
-                    stickyHeader(key = "header-dir-$key", contentType = { HEADER }) {
-                        Surface(color = MaterialTheme.hapiTokens.bg) {
-                            DirectoryGroupHeader(
-                                title = section.title.orEmpty(),
-                                count = rows.size,
-                                collapsed = section.collapsed,
-                                onToggle = { section.key?.let(onToggleGroup) },
-                                onLongPress = { at ->
-                                    onGroupLongPress(
-                                        key,
-                                        section.displayName ?: section.title.orEmpty(),
-                                        key.substringAfter("::"),
-                                        at,
-                                    )
-                                },
-                                tag = "directory-header-$key",
-                            )
-                        }
+                    // Plain item (consistent with PINNED, IN_PROGRESS and Bots):
+                    // expanding inserts child rows strictly below the header so
+                    // it never jumps or gets swallowed by sticky pinning.
+                    item(key = "header-dir-$key", contentType = { HEADER }) {
+                        DirectoryGroupHeader(
+                            title = section.title.orEmpty(),
+                            count = rows.size,
+                            collapsed = section.collapsed,
+                            onToggle = {
+                                markManualStructureChange()
+                                section.key?.let(onToggleGroup)
+                            },
+                            onLongPress = { at ->
+                                onGroupLongPress(
+                                    key,
+                                    section.displayName ?: section.title.orEmpty(),
+                                    key.substringAfter("::"),
+                                    at,
+                                )
+                            },
+                            tag = "directory-header-$key",
+                        )
                     }
                     // Collapsed groups keep their rows in the section (counts and
                     // tests see the full group); only rendering skips them.
@@ -1971,8 +2025,26 @@ internal fun SessionRows(
                                 FoldButtons(
                                     collapseCount = preview.collapseCount,
                                     expandCount = preview.expandCount,
-                                    onMore = { unfolded = unfolded + (key to SessionPreviewFold.next(limit, previewLimit, rows.size)) },
-                                    onFewer = { unfolded = unfolded + (key to SessionPreviewFold.previous(limit, previewLimit)) },
+                                    onMore = {
+                                        val foldAtTop = Snapshot.withoutReadObservation {
+                                            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                            if (first?.key == "fold-$key") {
+                                                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                        markManualStructureChange()
+                                        unfolded = unfolded + (key to SessionPreviewFold.next(limit, previewLimit, rows.size))
+                                        if (foldAtTop != null) {
+                                            foldRestoreTarget = foldAtTop
+                                            foldRestoreSeq += 1
+                                        }
+                                    },
+                                    onFewer = {
+                                        markManualStructureChange()
+                                        unfolded = unfolded + (key to SessionPreviewFold.previous(limit, previewLimit))
+                                    },
                                 )
                             }
                         }
@@ -2153,6 +2225,9 @@ private val LocalSessionRowDisplayPrefs = androidx.compose.runtime.compositionLo
  */
 private val LocalSmoothListIndicators = androidx.compose.runtime.compositionLocalOf { true }
 
+/** Hook allowing top-level headers inside [SessionRows] (e.g. BotsSection) to suppress the next scroll-anchor correction on manual fold/unfold. */
+private val LocalSkipNextListAnchor = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * The header of the pinned and of the in-progress section (web
  * `renderPinnedSection`): a 32px row — 6 above and below a 20px line — of
@@ -2223,7 +2298,7 @@ private fun SectionHeader(
 
 /** `({count})`: 11px in the hint color, its digits in step. */
 @Composable
-private fun CountLabel(count: Int) {
+internal fun CountLabel(count: Int) {
     Text(
         text = "($count)",
         style = MaterialTheme.typography.labelSmall.copy(
@@ -2241,7 +2316,7 @@ private fun CountLabel(count: Int) {
 
 /** The web's 14px chevron: pointing down, or a quarter turn back to the right when collapsed. */
 @Composable
-private fun Chevron(collapsed: Boolean) {
+internal fun Chevron(collapsed: Boolean) {
     Icon(
         imageVector = HapiIcons.ChevronDown,
         contentDescription = stringResource(if (collapsed) R.string.sessions_group_expand else R.string.sessions_group_collapse),

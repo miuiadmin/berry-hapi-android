@@ -231,6 +231,7 @@ internal fun ChatHost(
             resolvePermission = viewModel::resolvePermission,
             retryFailedMessage = viewModel::retryFailedMessage,
             ensureFullMessage = viewModel::ensureFullMessageForBlock,
+            isBlockTextPendingFull = viewModel::blockTextPendingFull,
         )
     }
     val openFile: (String, Int?) -> Unit = { path, line -> pauseReading(); onOpenFile(path, line) }

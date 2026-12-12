@@ -1817,7 +1817,13 @@ class MessageWindowStore(
         }
 
         val reconstructed = manifest.mapNotNull { entry ->
-            fetchedById[entry.id] ?: requestBaseline[entry.id]
+            val baselineRow = requestBaseline[entry.id]
+            val fetchedRow = fetchedById[entry.id]
+            when {
+                fetchedRow != null -> MessageWindowLogic.preserveLocalFullRow(baselineRow, fetchedRow)
+                baselineRow != null -> baselineRow
+                else -> null
+            }
         }
         return ReconciledLatestPage(reconstructed, manifestResponse.page)
     }

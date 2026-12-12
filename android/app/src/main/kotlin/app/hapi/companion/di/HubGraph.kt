@@ -574,8 +574,10 @@ class HubGraph(
         mutableLifecycleForeground.value = foreground
         if (shouldEvict) {
             // After >30s in background/Doze, mobile NATs may have silently
-            // dropped idle TCP mappings; evict before waking SSE/REST.
-            evictAllConnectionPools()
+            // dropped idle TCP mappings; evict off the main thread before waking SSE/REST.
+            scope.launch(Dispatchers.IO) {
+                runCatching { evictAllConnectionPools() }
+            }
         }
         sseEngine.setLifecycleForeground(foreground)
         visibilityReporter.setForeground(foreground)

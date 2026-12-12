@@ -7,6 +7,8 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -316,10 +318,11 @@ private class MermaidWebView(context: Context) : WebView(context) {
     private fun notifyProcessGone() {
         val listener = onProcessGone ?: return
         onProcessGone = null
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            listener()
+        val trigger = Runnable { listener() }
+        if (isAttachedToWindow) {
+            post(trigger)
         } else {
-            Handler(Looper.getMainLooper()).post { listener() }
+            Handler(Looper.getMainLooper()).post(trigger)
         }
     }
 
@@ -427,34 +430,48 @@ internal fun MermaidDiagramView(
                             .alpha(if (rendered) 1f else 0f)
                             .semantics { contentDescription = code },
                         factory = { context ->
-                            MermaidWebView(context).also { view ->
-                                view.overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                                view.onEvent = { event ->
-                                    when (event) {
-                                        is MermaidViewEvent.Height -> if (event.px > 0) heightPx = event.px
-                                        is MermaidViewEvent.Rendered -> renderState = MermaidRenderState.Rendered
-                                        is MermaidViewEvent.Failed ->
-                                            renderState = MermaidRenderState.Error(event.message)
+                            runCatching {
+                                MermaidWebView(context).also { view ->
+                                    view.overScrollMode = View.OVER_SCROLL_NEVER
+                                    view.onEvent = { event ->
+                                        when (event) {
+                                            is MermaidViewEvent.Height -> if (event.px > 0) heightPx = event.px
+                                            is MermaidViewEvent.Rendered -> renderState = MermaidRenderState.Rendered
+                                            is MermaidViewEvent.Failed ->
+                                                renderState = MermaidRenderState.Error(event.message)
+                                        }
                                     }
-                                }
-                                view.onProcessGone = {
-                                    if (diagramView === view) diagramView = null
-                                    heightPx = 0
-                                    renderState = MermaidRenderState.Loading
-                                    if (recoveryAttempt < 1) {
-                                        recoveryAttempt += 1
-                                    } else {
-                                        webViewDegraded = true
+                                    view.onProcessGone = {
+                                        val recover = Runnable {
+                                            if (diagramView === view) diagramView = null
+                                            heightPx = 0
+                                            renderState = MermaidRenderState.Loading
+                                            if (recoveryAttempt < 1) {
+                                                recoveryAttempt += 1
+                                            } else {
+                                                webViewDegraded = true
+                                            }
+                                        }
+                                        if (view.isAttachedToWindow) {
+                                            view.post(recover)
+                                        } else {
+                                            Handler(Looper.getMainLooper()).post(recover)
+                                        }
                                     }
+                                    diagramView = view
                                 }
-                                diagramView = view
+                            }.getOrElse { error ->
+                                runCatching { Log.e("MermaidDiagram", "Failed to create MermaidWebView", error) }
+                                Handler(Looper.getMainLooper()).post { webViewDegraded = true }
+                                View(context)
                             }
                         },
-                        update = { it.render(spec) },
+                        update = { view -> (view as? MermaidWebView)?.render(spec) },
                         onRelease = { view ->
-                            if (diagramView === view) diagramView = null
-                            view.onProcessGone = null
-                            view.destroy()
+                            val mermaidView = view as? MermaidWebView ?: return@AndroidView
+                            if (diagramView === mermaidView) diagramView = null
+                            mermaidView.onProcessGone = null
+                            mermaidView.destroy()
                         },
                     )
                 }

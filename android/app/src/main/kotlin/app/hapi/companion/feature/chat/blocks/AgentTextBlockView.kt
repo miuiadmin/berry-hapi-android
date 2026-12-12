@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import app.hapi.companion.ui.components.Text
 import app.hapi.companion.ui.components.rememberLoopFraction
 import app.hapi.companion.ui.components.rememberPulseAlpha
+import app.hapi.companion.ui.components.rememberSpinnerTurns
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,7 @@ import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.LocalChatInteractions
 import app.hapi.companion.feature.chat.LocalChatSettings
+import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
 import app.hapi.companion.ui.markdown.LocalMarkdownStreaming
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.markdown.MarkdownMetrics
@@ -213,7 +215,7 @@ private fun ReasoningAuroraTopBar(modifier: Modifier = Modifier) {
             .height(1.5.dp)
             .drawWithCache {
                 onDrawBehind {
-                    val brush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader is RuntimeShader) {
+                    val shaderBrush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader is RuntimeShader) {
                         runCatching {
                             shader.setFloatUniform("iResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
                             shader.setFloatUniform("iTime", phase)
@@ -224,15 +226,22 @@ private fun ReasoningAuroraTopBar(modifier: Modifier = Modifier) {
                         }.getOrNull()
                     } else {
                         null
-                    } ?: run {
-                        val shift = size.width * (phase - 0.5f) * 1.6f
-                        Brush.linearGradient(
-                            colors = listOf(colorA, colorB, colorC, colorA),
-                            start = Offset(shift, 0f),
-                            end = Offset(shift + size.width, 0f),
-                        )
                     }
-                    drawRect(brush = brush)
+                    val drewShader = shaderBrush != null && runCatching {
+                        drawRect(brush = shaderBrush)
+                    }.isSuccess
+                    if (!drewShader) {
+                        val shift = size.width * (phase - 0.5f) * 1.6f
+                        runCatching {
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(colorA, colorB, colorC, colorA),
+                                    start = Offset(shift, 0f),
+                                    end = Offset(shift + size.width, 0f),
+                                ),
+                            )
+                        }
+                    }
                 }
             },
     )
@@ -556,6 +565,8 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
     }
 
     val view = LocalView.current
+    val onCardExpand = LocalOnTranscriptCardExpand.current
+    val pendingFull = interactions?.isBlockTextPendingFull?.invoke(block.id) == true
 
     // web: `aui-reasoning-group my-3 rounded-2xl bg-[var(--app-reasoning-bg)]`.
     Box(
@@ -576,6 +587,7 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
                     .clickable(role = Role.Button) {
                         performReasoningTickHaptic(view)
                         val next = !expanded
+                        if (next) onCardExpand?.invoke()
                         expanded = next
                         foldedByReader = !next
                         if (next) followsTail = true
@@ -625,27 +637,52 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
                             }
                             .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
                     ) {
-                        // The same live-tail rules as prose (P7a): a fence this card
-                        // is still writing waits at its source for its closer, and
-                        // incomplete streaming syntax at the tail is stabilized.
-                        val unclosedFence = remember(block.text, streaming) {
-                            streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
+                        val showLoading = block.text.isBlank() || pendingFull
+                        if (showLoading) {
+                            val turn = rememberSpinnerTurns(label = "reasoning-loading")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .testTag("reasoning-loading-full")
+                                    .padding(bottom = if (block.text.isNotBlank()) 8.dp else 0.dp),
+                            ) {
+                                Icon(
+                                    imageVector = HapiIcons.ToolStatusRunning,
+                                    contentDescription = null,
+                                    tint = hint,
+                                    modifier = Modifier.size(13.dp).rotate(turn),
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_tool_loading_full_text),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = hint,
+                                )
+                            }
                         }
-                        val reasoningMarkdown = remember(block.text, streaming) {
-                            stabilizeStreamingMarkdown(block.text, streaming = streaming)
-                        }
-                        val baseTypes = LocalHapiTypeStyles.current
-                        val readingTypes = remember(baseTypes) {
-                            baseTypes.copy(body = markdownReadingBodyStyle(baseTypes.body))
-                        }
-                        CompositionLocalProvider(
-                            LocalHapiTypeStyles provides readingTypes,
-                            LocalMarkdownStreaming provides MarkdownStreaming(
-                                isStreaming = streaming,
-                                hasUnclosedFence = unclosedFence,
-                            ),
-                        ) {
-                            Markdown(text = reasoningMarkdown, modifier = Modifier.fillMaxWidth())
+                        if (block.text.isNotBlank()) {
+                            // The same live-tail rules as prose (P7a): a fence this card
+                            // is still writing waits at its source for its closer, and
+                            // incomplete streaming syntax at the tail is stabilized.
+                            val unclosedFence = remember(block.text, streaming) {
+                                streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
+                            }
+                            val reasoningMarkdown = remember(block.text, streaming) {
+                                stabilizeStreamingMarkdown(block.text, streaming = streaming)
+                            }
+                            val baseTypes = LocalHapiTypeStyles.current
+                            val readingTypes = remember(baseTypes) {
+                                baseTypes.copy(body = markdownReadingBodyStyle(baseTypes.body))
+                            }
+                            CompositionLocalProvider(
+                                LocalHapiTypeStyles provides readingTypes,
+                                LocalMarkdownStreaming provides MarkdownStreaming(
+                                    isStreaming = streaming,
+                                    hasUnclosedFence = unclosedFence,
+                                ),
+                            ) {
+                                Markdown(text = reasoningMarkdown, modifier = Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.icu.text.BreakIterator
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -893,56 +895,67 @@ private fun HtmlPreviewWebView(html: String, modifier: Modifier = Modifier) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.WHITE)
-                    settings.apply {
-                        javaScriptEnabled = true
-                        javaScriptCanOpenWindowsAutomatically = false
-                        setSupportMultipleWindows(false)
-                        // No local-file / provider access, and no file-URL origin
-                        // privileges on top of that (implied by the line above,
-                        // stated anyway — the preview only ever holds a string).
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        setAllowFileAccessFromFileURLs(false)
-                        setAllowUniversalAccessFromFileURLs(false)
-                        // Remote sub-resources are part of the web's preview
-                        // contract (`<img src="https://…">`, a CDN stylesheet),
-                        // so the blanket network block is gone — the allowlist in
-                        // [HtmlPreviewPolicy] now decides request by request.
-                        blockNetworkLoads = false
-                        // https-only documents (base URL below) never upgrade a
-                        // cleartext sub-resource into the preview.
-                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        domStorageEnabled = false
-                        databaseEnabled = false
-                        setSupportZoom(true)
-                        builtInZoomControls = true
-                        displayZoomControls = false
-                    }
-                    webViewClient = HtmlPreviewWebViewClient(
-                        onProcessGone = {
-                            val notify = {
-                                if (recoveryAttempt < 1) {
-                                    recoveryAttempt += 1
-                                } else {
-                                    degraded = true
+                runCatching {
+                    WebView(ctx).apply {
+                        val webView = this
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            javaScriptCanOpenWindowsAutomatically = false
+                            setSupportMultipleWindows(false)
+                            // No local-file / provider access, and no file-URL origin
+                            // privileges on top of that (implied by the line above,
+                            // stated anyway — the preview only ever holds a string).
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            setAllowFileAccessFromFileURLs(false)
+                            setAllowUniversalAccessFromFileURLs(false)
+                            // Remote sub-resources are part of the web's preview
+                            // contract (`<img src="https://…">`, a CDN stylesheet),
+                            // so the blanket network block is gone — the allowlist in
+                            // [HtmlPreviewPolicy] now decides request by request.
+                            blockNetworkLoads = false
+                            // https-only documents (base URL below) never upgrade a
+                            // cleartext sub-resource into the preview.
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            domStorageEnabled = false
+                            databaseEnabled = false
+                            setSupportZoom(true)
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                        }
+                        webViewClient = HtmlPreviewWebViewClient(
+                            onProcessGone = {
+                                val recover = Runnable {
+                                    if (recoveryAttempt < 1) {
+                                        recoveryAttempt += 1
+                                    } else {
+                                        degraded = true
+                                    }
                                 }
-                            }
-                            if (Looper.myLooper() == Looper.getMainLooper()) {
-                                notify()
-                            } else {
-                                Handler(Looper.getMainLooper()).post(notify)
-                            }
-                        },
-                    )
-                    loadDataWithBaseURL("https://hapi-preview.invalid/", html, "text/html", "utf-8", null)
+                                if (webView.isAttachedToWindow) {
+                                    webView.post(recover)
+                                } else {
+                                    Handler(Looper.getMainLooper()).post(recover)
+                                }
+                            },
+                        )
+                        loadDataWithBaseURL("https://hapi-preview.invalid/", html, "text/html", "utf-8", null)
+                    }
+                }.getOrElse { error ->
+                    runCatching { Log.e("FileViewerScreen", "Failed to create HtmlPreviewWebView", error) }
+                    Handler(Looper.getMainLooper()).post { degraded = true }
+                    View(ctx)
                 }
             },
+            update = { view ->
+                view as? WebView ?: return@AndroidView
+            },
             onRelease = { view ->
-                runCatching { (view.parent as? ViewGroup)?.removeView(view) }
-                runCatching { view.stopLoading() }
-                runCatching { view.destroy() }
+                val webView = view as? WebView ?: return@AndroidView
+                runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                runCatching { webView.stopLoading() }
+                runCatching { webView.destroy() }
             },
         )
     }

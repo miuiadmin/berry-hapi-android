@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.FromTaskChip
 import app.hapi.companion.feature.chat.LocalChatInteractions
+import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
 import app.hapi.companion.feature.chat.SendLineButton
 import app.hapi.companion.feature.chat.SendLineSurface
 import app.hapi.companion.feature.chat.SendPhase
@@ -201,6 +202,11 @@ internal fun UserTextBlockView(
     sendLine: (@Composable () -> Unit)? = null,
     bubbleModifier: Modifier = Modifier,
 ) {
+    val interactions = LocalChatInteractions.current
+    val pendingFull = interactions?.isBlockTextPendingFull?.invoke(block.id) == true
+    LaunchedEffect(block.id, pendingFull) {
+        if (pendingFull) interactions?.ensureFullMessage?.invoke(block.id)
+    }
     // Web `UserMessage.tsx`: a system note is a line, not a bubble — it has no
     // send state, no attachments of the operator's and no actions of its own.
     if (block.isSystemNote()) {
@@ -360,11 +366,16 @@ private fun BubbleBody(block: UserTextBlock, presentation: UserTextPresentation)
 @Composable
 private fun BranchReference(blockId: String, reference: String) {
     var expanded by rememberSaveable(blockId) { mutableStateOf(false) }
+    val onCardExpand = LocalOnTranscriptCardExpand.current
     val foldState = stringResource(if (expanded) R.string.chat_reasoning_state_expanded else R.string.chat_reasoning_state_collapsed)
     Column(Modifier.padding(top = 8.dp)) {
         Row(
             modifier = Modifier
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .clickable(role = Role.Button) {
+                    val next = !expanded
+                    if (next) onCardExpand?.invoke()
+                    expanded = next
+                }
                 .semantics { stateDescription = foldState }
                 .testTag("chat-branch-reference-toggle"),
             verticalAlignment = Alignment.CenterVertically,

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -1434,7 +1436,8 @@ private fun MarkdownInlineText(
     // The formula's own size and color are part of its picture's identity
     // (`InlineMathRequest.key`): a theme flip or a font-scale change renders
     // the formula again instead of reusing a picture drawn for another one.
-    val contentColor = LocalContentColor.current.toArgb()
+    val currentContentColor = LocalContentColor.current
+    val contentColor = currentContentColor.toArgb()
     val fontPx = emPx.roundToInt().coerceAtLeast(8)
     var failedMath by remember(parent) { mutableStateOf(emptySet<String>()) }
     val (annotated, ctx) = remember(parent, colors, handler, media, preserveSoftBreaks, contentColor, fontPx, failedMath) {
@@ -1499,7 +1502,9 @@ private fun MarkdownInlineText(
     val anchor = LocalSearchWordAnchor.current
     var textCoordinates by remember(annotated) { mutableStateOf<LayoutCoordinates?>(null) }
     val codePads = remember(ctx, fontSize, density) { codePadContent(ctx, fontSize, density) }
-    val mathPads = remember(ctx.math, fontSize, density) { inlineMathContent(ctx.math, fontSize) }
+    val mathPads = remember(ctx.math, fontSize, mathBitmaps, currentContentColor, resolvedStyle) {
+        inlineMathContent(ctx.math, fontSize, mathBitmaps, currentContentColor, resolvedStyle)
+    }
     var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
     var codeBoxes by remember(annotated) { mutableStateOf(emptyList<CodeBox>()) }
     var mathDraws by remember(annotated) { mutableStateOf(emptyList<MathDraw>()) }
@@ -1618,17 +1623,23 @@ private class MathDraw(
 
 /**
  * The placeholder every inline formula takes: the size it reserved (in em of
- * the surrounding text), sitting on the text's baseline. Nothing is composed
- * inside it — the picture is drawn by the text itself, at the baseline the
- * layout settled on ([MathDraw]).
+ * the surrounding text), sitting on the text's baseline. While the KaTeX
+ * capture is still pending (`mathBitmaps[key] == null`), the reserved box
+ * immediately displays the raw formula text in the active text color so the
+ * bubble never shows a blank hole; once the bitmap lands it hands over to
+ * [MathDraw].
  */
 private fun inlineMathContent(
     math: List<InlineMathPlaceholder>,
     fontSize: TextUnit,
+    mathBitmaps: Map<String, ImageBitmap>,
+    textColor: Color,
+    textStyle: TextStyle,
 ): Map<String, InlineTextContent> {
     if (math.isEmpty()) return emptyMap()
     val em = if (fontSize.isSp) fontSize else 15.sp
     return math.associate { formula ->
+        val ready = mathBitmaps[formula.request.key] != null
         formula.id to InlineTextContent(
             Placeholder(
                 width = em * formula.box.widthEm,
@@ -1638,7 +1649,26 @@ private fun inlineMathContent(
                 height = em * formula.box.ascentEm,
                 placeholderVerticalAlign = PlaceholderVerticalAlign.AboveBaseline,
             ),
-        ) { }
+        ) {
+            if (!ready) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    Text(
+                        text = formula.request.latex,
+                        style = textStyle.copy(
+                            fontSize = em,
+                            lineHeight = em,
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

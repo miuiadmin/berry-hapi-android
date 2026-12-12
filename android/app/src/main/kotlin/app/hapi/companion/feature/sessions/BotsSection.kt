@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -26,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,8 +38,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,6 +120,13 @@ internal fun BotArchiveConfirmDialog(
     )
 }
 
+/** True when [BotsSection] will render visible content (error row or at least one listable bot). */
+internal fun hasVisibleBotsSection(state: BotListState): Boolean = when (state) {
+    BotListState.Loading, BotListState.Unsupported -> false
+    is BotListState.Failed -> true
+    is BotListState.Loaded -> listableBots(state.bots).isNotEmpty()
+}
+
 /**
  * The session list's "Bots" section (`web/src/components/Bots/BotsSection.tsx`).
  */
@@ -123,9 +137,21 @@ fun BotsSection(
     onArchiveBot: suspend (String) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    collapsed: Boolean = false,
+    onToggleCollapsed: (() -> Unit)? = null,
+    compactRows: Boolean = false,
 ) {
     val tokens = MaterialTheme.hapiTokens
     val scope = rememberCoroutineScope()
+    var localCollapsed by rememberSaveable { mutableStateOf(collapsed) }
+    val effectiveCollapsed = if (onToggleCollapsed != null) collapsed else localCollapsed
+    val handleToggle: () -> Unit = {
+        if (onToggleCollapsed != null) {
+            onToggleCollapsed()
+        } else {
+            localCollapsed = !localCollapsed
+        }
+    }
     var archiveBusy by remember { mutableStateOf(false) }
     var archiveError by remember { mutableStateOf<String?>(null) }
     var archiveConfirmTarget by remember { mutableStateOf<BotSummary?>(null) }
@@ -168,61 +194,85 @@ fun BotsSection(
             val listed = remember(state.bots) { listableBots(state.bots) }
             if (listed.isEmpty()) return
 
-            Column(modifier = modifier.fillMaxWidth().padding(top = 4.dp).testTag("bots-section")) {
+            val collapseState = stringResource(
+                if (effectiveCollapsed) R.string.sessions_group_expand else R.string.sessions_group_collapse,
+            )
+
+            Column(modifier = modifier.fillMaxWidth().testTag("bots-section")) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = handleToggle)
+                        .semantics {
+                            role = Role.Button
+                            stateDescription = collapseState
+                        }
+                        .testTag("section-header-bots")
+                        .heightIn(min = 32.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = HapiIcons.Bot,
-                        contentDescription = null,
-                        tint = MaterialTheme.hapi.hint,
-                        modifier = Modifier.size(14.dp),
-                    )
+                    Chevron(effectiveCollapsed)
                     Text(
                         text = stringResource(R.string.bots_section_title),
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.hapi.hint,
+                        color = tokens.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    CountLabel(listed.size)
                 }
-                listed.forEach { bot ->
-                    BotRow(
-                        bot = bot,
-                        archiveBusy = archiveBusy,
-                        onOpenSession = onOpenSession,
-                        onArchiveImmediate = { botId ->
-                            if (archiveBusy) return@BotRow
-                            archiveBusy = true
-                            archiveError = null
-                            scope.launch {
-                                try {
-                                    onArchiveBot(botId)
-                                } catch (c: CancellationException) {
-                                    throw c
-                                } catch (e: Exception) {
-                                    archiveError = formatBotError(e) ?: archiveFailedFallback
-                                } finally {
-                                    archiveBusy = false
-                                }
-                            }
-                        },
-                        onArchiveRequest = { target ->
-                            dialogError = null
-                            archiveConfirmTarget = target
-                        },
-                    )
-                }
-                archiveError?.let { errorMsg ->
-                    Text(
-                        text = errorMsg,
-                        fontSize = 12.sp,
-                        color = if (tokens.isDark) HapiPalette.red400 else HapiPalette.red600,
-                        modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                            .testTag("bots-section-action-error"),
-                    )
+                if (!effectiveCollapsed) {
+                    listed.forEachIndexed { index, bot ->
+                        Box(
+                            modifier = Modifier.padding(
+                                start = 16.dp,
+                                top = if (index == 0) 4.dp else 2.dp,
+                                bottom = if (index == listed.lastIndex) 4.dp else 0.dp,
+                            ),
+                        ) {
+                            BotRow(
+                                bot = bot,
+                                compact = compactRows,
+                                archiveBusy = archiveBusy,
+                                onOpenSession = onOpenSession,
+                                onArchiveImmediate = { botId ->
+                                    if (archiveBusy) return@BotRow
+                                    archiveBusy = true
+                                    archiveError = null
+                                    scope.launch {
+                                        try {
+                                            onArchiveBot(botId)
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (e: Exception) {
+                                            archiveError = formatBotError(e) ?: archiveFailedFallback
+                                        } finally {
+                                            archiveBusy = false
+                                        }
+                                    }
+                                },
+                                onArchiveRequest = { target ->
+                                    dialogError = null
+                                    archiveConfirmTarget = target
+                                },
+                            )
+                        }
+                    }
+                    archiveError?.let { errorMsg ->
+                        Text(
+                            text = errorMsg,
+                            fontSize = 12.sp,
+                            color = if (tokens.isDark) HapiPalette.red400 else HapiPalette.red600,
+                            modifier = Modifier
+                                .padding(start = 24.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                                .testTag("bots-section-action-error"),
+                        )
+                    }
                 }
             }
         }
@@ -259,6 +309,7 @@ fun BotsSection(
 @Composable
 private fun BotRow(
     bot: BotSummary,
+    compact: Boolean,
     archiveBusy: Boolean,
     onOpenSession: (String) -> Unit,
     onArchiveImmediate: (String) -> Unit,
@@ -266,6 +317,7 @@ private fun BotRow(
 ) {
     val display = botDisplayStatus(bot) ?: return
     val tokens = MaterialTheme.hapiTokens
+    val iconSize = if (compact) 16.dp else 24.dp
     val statusColor = when (display.tone) {
         BotStatusTone.NORMAL -> MaterialTheme.hapi.hint
         BotStatusTone.WARNING -> tokens.badgeWarningText
@@ -310,11 +362,29 @@ private fun BotRow(
                     Modifier.alpha(0.7f)
                 },
             )
-            .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+            .padding(
+                start = 10.dp,
+                end = 4.dp,
+                top = if (compact) 6.dp else 8.dp,
+                bottom = if (compact) 6.dp else 8.dp,
+            )
             .testTag("bot-row-${bot.id}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .size(iconSize)
+                .testTag("bot-row-icon-${bot.id}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = HapiIcons.Bot,
+                contentDescription = null,
+                tint = tokens.fg,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+        Spacer(modifier = Modifier.width(if (compact) 8.dp else 10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = bot.name,
@@ -337,6 +407,7 @@ private fun BotRow(
                 }
             }
         }
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = statusText,
             fontSize = 11.sp,
@@ -344,6 +415,7 @@ private fun BotRow(
             maxLines = 1,
         )
         if (needs > 0) {
+            Spacer(modifier = Modifier.width(8.dp))
             val badgeText = if (needs > 99) "99+" else needs.toString()
             val badgeDesc = stringResource(R.string.bots_needs_you_badge, needs)
             Box(
@@ -365,6 +437,7 @@ private fun BotRow(
             }
         }
         if (homeSessionId == null && bot.state == "failed") {
+            Spacer(modifier = Modifier.width(8.dp))
             val label = stringResource(
                 if (armedFailedArchive) R.string.bots_row_confirm_archive else R.string.bots_row_archive,
             )
@@ -390,6 +463,7 @@ private fun BotRow(
                 )
             }
         } else if (homeSessionId != null && bot.state != "creating") {
+            Spacer(modifier = Modifier.width(8.dp))
             IconButton(
                 onClick = { onArchiveRequest(bot) },
                 enabled = !archiveBusy,

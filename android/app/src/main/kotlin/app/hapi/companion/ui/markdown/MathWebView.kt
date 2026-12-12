@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -207,10 +209,11 @@ private class MathWebView(context: Context) : WebView(context) {
     private fun notifyProcessGone() {
         val listener = onProcessGone ?: return
         onProcessGone = null
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            listener()
+        val trigger = Runnable { listener() }
+        if (isAttachedToWindow) {
+            post(trigger)
         } else {
-            Handler(Looper.getMainLooper()).post { listener() }
+            Handler(Looper.getMainLooper()).post(trigger)
         }
     }
 
@@ -346,30 +349,45 @@ internal fun KaTeXMathBlock(
                     },
                 ),
             factory = { context ->
-                MathWebView(context).also { view ->
-                    view.overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                    view.onHeightChanged = heightState::onHeightReported
-                    view.onProcessGone = {
-                        heightState.resetHeight()
-                        if (recoveryAttempt < 1) {
-                            recoveryAttempt += 1
-                        } else {
-                            degradedToSource = true
+                runCatching {
+                    MathWebView(context).also { view ->
+                        view.overScrollMode = View.OVER_SCROLL_NEVER
+                        view.onHeightChanged = heightState::onHeightReported
+                        view.onProcessGone = {
+                            val recover = Runnable {
+                                heightState.resetHeight()
+                                if (recoveryAttempt < 1) {
+                                    recoveryAttempt += 1
+                                } else {
+                                    degradedToSource = true
+                                }
+                            }
+                            if (view.isAttachedToWindow) {
+                                view.post(recover)
+                            } else {
+                                Handler(Looper.getMainLooper()).post(recover)
+                            }
                         }
                     }
+                }.getOrElse { error ->
+                    runCatching { Log.e("MathWebView", "Failed to create MathWebView", error) }
+                    Handler(Looper.getMainLooper()).post { degradedToSource = true }
+                    View(context)
                 }
             },
             update = { view ->
+                val mathView = view as? MathWebView ?: return@AndroidView
                 // The factory runs only when the Android view is created, so
                 // re-point the callback at the live holder and reset the height
                 // for the new spec BEFORE rendering the replacement document.
-                view.onHeightChanged = heightState::onHeightReported
+                mathView.onHeightChanged = heightState::onHeightReported
                 heightState.onRender(spec)
-                view.render(spec)
+                mathView.render(spec)
             },
             onRelease = { view ->
-                view.onProcessGone = null
-                view.destroy()
+                val mathView = view as? MathWebView ?: return@AndroidView
+                mathView.onProcessGone = null
+                mathView.destroy()
             },
         )
     }

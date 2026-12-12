@@ -249,6 +249,39 @@ object MessageWindowLogic {
      * row (a context window instead keeps the live head in `newestPosition`
      * and clamps its forward cursor; see below).
      */
+    /**
+     * Protects a locally cached untruncated message from being downgraded back
+     * to a `previewMode=1` truncated copy when a refresh returns the exact same
+     * row version (matching `rowHash`, or matching `seq` + `createdAt` when
+     * `rowHash` is absent on either side).
+     */
+    fun preserveLocalFullRow(local: WindowMessage?, incoming: WindowMessage): WindowMessage {
+        if (local == null) return incoming
+        if (local.isOptimistic || local.wire.truncatedContent != null) return incoming
+        if (incoming.wire.truncatedContent == null) return incoming
+        val localHash = local.wire.rowHash
+        val incomingHash = incoming.wire.rowHash
+        val sameVersion = when {
+            localHash != null && incomingHash != null -> localHash == incomingHash
+            else -> local.seq != null && local.seq == incoming.seq && local.createdAt == incoming.createdAt &&
+                (local.wire.contentRevision == null || incoming.wire.contentRevision == null ||
+                    local.wire.contentRevision == incoming.wire.contentRevision)
+        }
+        if (!sameVersion) return incoming
+        val nextInvokedAt = if (incoming.invokedAtOrNull != null) incoming.wire.invokedAt else local.wire.invokedAt
+        return local.copy(
+            wire = local.wire.copy(
+                rowHash = incomingHash ?: localHash,
+                contentRevision = incoming.wire.contentRevision ?: local.wire.contentRevision,
+                invokedAt = nextInvokedAt,
+                deliveryState = incoming.wire.deliveryState,
+                deliveryPending = incoming.wire.deliveryPending,
+            ),
+            status = incoming.status ?: local.status,
+            steered = incoming.steered || local.steered,
+        )
+    }
+
     fun mergeIntoWindow(
         previous: MessageWindowState,
         incoming: List<WindowMessage>,
@@ -256,7 +289,10 @@ object MessageWindowLogic {
         regularLimit: Int? = null,
         advanceTailRevision: Boolean = false,
     ): MessageWindowState {
-        val retainedIncoming = incoming.filter { shouldRetainWindowMessage(it) }
+        val previousById = if (previous.messages.isEmpty()) emptyMap() else previous.messages.associateBy { it.id }
+        val retainedIncoming = incoming
+            .filter { shouldRetainWindowMessage(it) }
+            .map { preserveLocalFullRow(previousById[it.id], it) }
         if (retainedIncoming.isEmpty()) {
             return previous
         }
@@ -330,7 +366,12 @@ object MessageWindowLogic {
         requestBaseline: Map<String, WindowMessage>,
         trimLimit: Int = VISIBLE_WINDOW_SIZE,
     ): MessageWindowState {
-        val retainedResponseMessages = responseMessages.filter { shouldRetainWindowMessage(it) }
+        val previousById = if (previous.messages.isEmpty()) emptyMap() else previous.messages.associateBy { it.id }
+        val retainedResponseMessages = responseMessages
+            .filter { shouldRetainWindowMessage(it) }
+            .map { incoming ->
+                preserveLocalFullRow(previousById[incoming.id] ?: requestBaseline[incoming.id], incoming)
+            }
         val concurrentServerRows = previous.messages.filter { message ->
             !message.isOptimistic && requestBaseline[message.id] !== message
         }
