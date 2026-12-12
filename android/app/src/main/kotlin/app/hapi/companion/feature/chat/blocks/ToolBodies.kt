@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -54,9 +55,9 @@ import app.hapi.companion.feature.chat.displayPath
 import app.hapi.companion.feature.chat.readTextPage
 import app.hapi.companion.feature.chat.terminalCommand
 import app.hapi.companion.ui.components.DiffView
-import app.hapi.companion.ui.components.HapiCircleDotGlyph
 import app.hapi.companion.ui.components.HapiSquareCheckGlyph
 import app.hapi.companion.ui.components.HapiSquareGlyph
+import app.hapi.companion.ui.components.rememberSpinnerTurns
 import app.hapi.companion.ui.markdown.CodeBlock
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.HapiTypography
@@ -1725,16 +1726,26 @@ private fun ChecklistLine(state: ChecklistState, text: String, modifier: Modifie
     )
     // web: the character, a space, the text — an em box and 4px.
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = when (state) {
-                ChecklistState.DONE -> HapiSquareCheckGlyph
-                ChecklistState.IN_PROGRESS -> HapiCircleDotGlyph
-                ChecklistState.PENDING -> HapiSquareGlyph
-            },
-            contentDescription = null,
-            modifier = Modifier.padding(end = 5.dp).size(13.dp),
-            tint = tone,
-        )
+        if (state == ChecklistState.IN_PROGRESS) {
+            val turn = rememberSpinnerTurns(label = "checklist-running")
+            Icon(
+                imageVector = HapiIcons.ToolStatusRunning,
+                contentDescription = null,
+                modifier = Modifier.padding(end = 5.dp).size(13.dp).rotate(turn),
+                tint = tone,
+            )
+        } else {
+            Icon(
+                imageVector = when (state) {
+                    ChecklistState.DONE -> HapiSquareCheckGlyph
+                    ChecklistState.PENDING -> HapiSquareGlyph
+                    ChecklistState.IN_PROGRESS -> HapiIcons.ToolStatusRunning
+                },
+                contentDescription = null,
+                modifier = Modifier.padding(end = 5.dp).size(13.dp),
+                tint = tone,
+            )
+        }
         Text(text = text, style = style)
     }
 }

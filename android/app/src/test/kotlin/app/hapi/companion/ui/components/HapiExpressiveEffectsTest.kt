@@ -74,38 +74,47 @@ class HapiExpressiveEffectsTest {
     }
 
     @Test
-    fun `predictive back pop transitions add subtle scale while preserving default and reduced contracts`() {
-        val popEnterPredictive = HapiMotion.popEnter(reduced = false, predictiveBack = true).toString()
-        val popExitPredictive = HapiMotion.popExit(reduced = false, predictiveBack = true).toString()
+    fun `pop transitions stay pure iOS horizontal slide without scale or fade`() {
+        val popEnter = HapiMotion.popEnter(reduced = false).toString()
+        val popExit = HapiMotion.popExit(reduced = false).toString()
+        val popEnterFlag = HapiMotion.popEnter(reduced = false, predictiveBack = true).toString()
+        val popExitFlag = HapiMotion.popExit(reduced = false, predictiveBack = true).toString()
 
-        assertTrue(popEnterPredictive.contains("Slide - Slide("), "predictive popEnter must slide: $popEnterPredictive")
-        assertTrue(popEnterPredictive.contains("Fade - null"), "predictive popEnter must not fade: $popEnterPredictive")
-        assertTrue(popEnterPredictive.contains("Scale - Scale("), "predictive popEnter must scale: $popEnterPredictive")
-        assertTrue(popEnterPredictive.contains("0.95"), "predictive popEnter must scale from 0.95f: $popEnterPredictive")
+        assertTrue(popEnter.contains("Slide - Slide("), "popEnter must slide: $popEnter")
+        assertTrue(popEnter.contains("Fade - null"), "popEnter must not fade: $popEnter")
+        assertTrue(popEnter.contains("Scale - null"), "popEnter must not scale: $popEnter")
+        assertEquals(popEnter, popEnterFlag, "popEnter must stay pure iOS slide regardless of flag")
 
-        assertTrue(popExitPredictive.contains("Slide - Slide("), "predictive popExit must slide: $popExitPredictive")
-        assertTrue(popExitPredictive.contains("Fade - null"), "predictive popExit must not fade: $popExitPredictive")
-        assertTrue(popExitPredictive.contains("Scale - Scale("), "predictive popExit must scale: $popExitPredictive")
-        assertTrue(popExitPredictive.contains("0.9"), "predictive popExit must scale to 0.90f: $popExitPredictive")
+        assertTrue(popExit.contains("Slide - Slide("), "popExit must slide: $popExit")
+        assertTrue(popExit.contains("Fade - null"), "popExit must not fade: $popExit")
+        assertTrue(popExit.contains("Scale - null"), "popExit must not scale: $popExit")
+        assertEquals(popExit, popExitFlag, "popExit must stay pure iOS slide regardless of flag")
 
-        assertSame(EnterTransition.None, HapiMotion.popEnter(reduced = true, predictiveBack = true))
-        assertSame(ExitTransition.None, HapiMotion.popExit(reduced = true, predictiveBack = true))
+        assertSame(EnterTransition.None, HapiMotion.popEnter(reduced = true))
+        assertSame(ExitTransition.None, HapiMotion.popExit(reduced = true))
     }
 
     @Test
-    fun `dialog scrim enables window blur and softer dim when cross-window blur is active and falls back otherwise`() {
+    fun `dialog scrim never darkens the background and enables window blur only when supported`() {
         val window = compose.activity.window
         compose.runOnUiThread {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             applyWindowScrimConfig(window, blurRadiusPx = 66, crossWindowBlurEnabled = true)
         }
         assertTrue(
             (window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0,
             "FLAG_BLUR_BEHIND must be set when cross-window blur is enabled",
         )
+        assertEquals(
+            0,
+            window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            "FLAG_DIM_BEHIND must stay cleared so dialog backdrop is never darkened",
+        )
         assertEquals(66, window.attributes.blurBehindRadius)
-        assertEquals(DIALOG_BLUR_DIM_AMOUNT, window.attributes.dimAmount)
+        assertEquals(0f, window.attributes.dimAmount)
 
         compose.runOnUiThread {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             applyWindowScrimConfig(window, blurRadiusPx = 66, crossWindowBlurEnabled = false)
         }
         assertEquals(
@@ -113,7 +122,12 @@ class HapiExpressiveEffectsTest {
             window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
             "FLAG_BLUR_BEHIND must be cleared when cross-window blur is disabled",
         )
-        assertEquals(DIALOG_FALLBACK_DIM_AMOUNT, window.attributes.dimAmount)
+        assertEquals(
+            0,
+            window.attributes.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            "FLAG_DIM_BEHIND must stay cleared when blur is disabled too",
+        )
+        assertEquals(0f, window.attributes.dimAmount)
     }
 
     @Test

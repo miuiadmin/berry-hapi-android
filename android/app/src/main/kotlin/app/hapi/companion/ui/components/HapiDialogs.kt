@@ -1,5 +1,6 @@
 package app.hapi.companion.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -142,6 +143,7 @@ fun HapiAlertDialog(
             shape = RoundedCornerShape(12.dp),
             color = tokens.dialogBg,
             contentColor = tokens.fg,
+            border = BorderStroke(1.dp, tokens.border.copy(alpha = if (tokens.isDark) 0.7f else 0.9f)),
             shadowElevation = 24.dp,
         ) {
             Box {

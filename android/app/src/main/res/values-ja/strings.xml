@@ -1242,7 +1242,7 @@
     <string name="pending_row_parked">停止しました。まだ送信されていません</string>
     <string name="pending_action_send_parked">送信</string>
     <string name="pending_action_resume_and_send">再開して送信</string>
-    <string name="send_status_sending">送信中…</string>
+    <string name="send_status_sending">送信中</string>
     <string name="send_status_failed">送信失敗</string>
     <string name="send_action_retry">再試行</string>
     <string name="send_action_cancel_sending">送信をキャンセル</string>

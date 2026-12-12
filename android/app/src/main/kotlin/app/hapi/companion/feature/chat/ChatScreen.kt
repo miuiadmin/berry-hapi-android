@@ -2168,15 +2168,18 @@ internal fun SessionOverflowMenu(
     onSetPinMode: ((PinMode) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
-    HeaderAction(
-        icon = HapiIcons.MoreVertical,
-        contentDescription = stringResource(R.string.chat_session_actions),
-        onClick = {
-            open = true
-            onMenuOpen?.invoke()
-        },
-    )
-    HapiActionMenu(expanded = open, onDismissRequest = { open = false }) {
+    // Keep the trigger button and popup inside one Box so opening the menu
+    // never adds a second child (and an extra spacedBy gap) to the header Row.
+    Box {
+        HeaderAction(
+            icon = HapiIcons.MoreVertical,
+            contentDescription = stringResource(R.string.chat_session_actions),
+            onClick = {
+                open = true
+                onMenuOpen?.invoke()
+            },
+        )
+        HapiActionMenu(expanded = open, onDismissRequest = { open = false }) {
         if (linkedPr != null) {
             LinkedPrMenuSection(info = linkedPr, onOpen = { open = false })
         }
@@ -2451,6 +2454,7 @@ internal fun SessionOverflowMenu(
                     onDelete()
                 },
             )
+        }
         }
     }
 }

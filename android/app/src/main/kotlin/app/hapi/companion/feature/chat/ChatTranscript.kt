@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -685,8 +686,13 @@ internal fun ChatTranscript(
                 firstViewportReady = true
             }
             if (report.scrolling && !report.ownScroll) {
-                readerWasScrolling = true
-                followsTail = false
+                // Only leave the tail once the viewport actually moved away from the bottom:
+                // dragging downward while already at the bottom cannot scroll further and
+                // must never trigger history mode or flash the jump-to-latest arrow.
+                if (!report.atBottom) {
+                    readerWasScrolling = true
+                    followsTail = false
+                }
             } else if (!report.scrolling && readerWasScrolling) {
                 followsTail = currentTargetId == null && report.atBottom && !currentState.hasMoreNewer
                 readerWasScrolling = false
@@ -756,13 +762,16 @@ internal fun ChatTranscript(
 
     LaunchedEffect(isDragged) {
         if (isDragged) {
-            followsTail = false
+            if (listState.canScrollForward) {
+                followsTail = false
+            }
             // A finger on the thread itself is not a card's scroll.
             innerScrollGuard.resume()
-            // Publish history mode at gesture start, before a live update can
-            // use tail-mode trimming while the reader is moving away.
-            // snapshotFlow observes followsTail and reports actual demand;
-            // do not cancel a valid near-top load on every new finger-down.
+            // Publish history mode once the reader actually moves away from the tail;
+            // snapshotFlow observes followsTail and reports actual demand without
+            // dropping tail-follow on a downward overscroll gesture at the bottom.
+        } else if (!listState.canScrollForward && currentTargetId == null && !currentState.hasMoreNewer) {
+            followsTail = true
         }
     }
     LaunchedEffect(state.sessionId, jumpToken, targetMessageId != null) {
@@ -1179,9 +1188,19 @@ internal fun ChatTranscript(
                 .padding(vertical = 4.dp),
         )
         // Web: the count pill shows whenever something is unseen
-        // (`NewMessagesIndicator`); the plain button shows only while nothing
-        // is (`shouldRenderScrollToBottomButton`).
-        if (targetMessageId != null || !followsTail || state.requiresLatestReset || jumpingLatest || unseenCount > 0) {
+        // (`NewMessagesIndicator`); the plain button shows only when the
+        // viewport has actually scrolled away from the bottom (never on a
+        // downward overscroll drag while already resting at the bottom).
+        val awayFromBottom by remember(listState) { derivedStateOf { listState.canScrollForward } }
+        if (shouldShowJumpToLatestButton(
+                targetMessageId = targetMessageId,
+                followsTail = followsTail,
+                awayFromBottom = awayFromBottom,
+                requiresLatestReset = state.requiresLatestReset,
+                jumpingLatest = jumpingLatest,
+                unseenCount = unseenCount,
+            )
+        ) {
             JumpToLatestButton(
                 jumping = jumpingLatest,
                 onClick = onJumpToLatest,
@@ -1221,6 +1240,19 @@ internal fun showsMessageActionsRow(
 } else {
     hasFooter
 }
+
+internal fun shouldShowJumpToLatestButton(
+    targetMessageId: String?,
+    followsTail: Boolean,
+    awayFromBottom: Boolean,
+    requiresLatestReset: Boolean,
+    jumpingLatest: Boolean,
+    unseenCount: Int,
+): Boolean = targetMessageId != null ||
+    requiresLatestReset ||
+    jumpingLatest ||
+    unseenCount > 0 ||
+    (!followsTail && awayFromBottom)
 
 @Composable
 internal fun JumpToLatestButton(
@@ -1402,7 +1434,7 @@ private fun WaitingMessageStatus(waiting: ThreadWaitingRow, onOpenActions: (() -
     // resolved (its clock keeps the settled look, as on the web).
     val status = stringResource(waiting.phase.label)
     val ink = sendLineInk(SendLineSurface.Panel)
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f, fill = false).testTag("chat-waiting-status"),
             horizontalArrangement = Arrangement.spacedBy(6.dp),

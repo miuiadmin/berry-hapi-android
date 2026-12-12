@@ -255,8 +255,8 @@ internal fun ChatHost(
                     startDestination = "thread",
                     enterTransition = { HapiMotion.pushEnter(reduced) },
                     exitTransition = { HapiMotion.pushExit(reduced) },
-                    popEnterTransition = { HapiMotion.popEnter(reduced, predictiveBack = true) },
-                    popExitTransition = { HapiMotion.popExit(reduced, predictiveBack = true) },
+                    popEnterTransition = { HapiMotion.popEnter(reduced) },
+                    popExitTransition = { HapiMotion.popExit(reduced) },
                 ) {
                     composable("thread") {
                         ChatScreen(

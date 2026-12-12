@@ -27,8 +27,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
@@ -123,35 +121,13 @@ internal object HapiMotion {
     fun pushExit(reduced: Boolean = false): ExitTransition =
         if (reduced) ExitTransition.None else slideOutHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
 
-    /**
-     * Pop: returning page glides back from one-third left; no opacity fade.
-     * When [predictiveBack] is enabled, pairs the slide with a subtle 0.95 -> 1.0
-     * Material 3 Expressive spring scale-in.
-     */
-    fun popEnter(reduced: Boolean = false, predictiveBack: Boolean = false): EnterTransition = when {
-        reduced -> EnterTransition.None
-        predictiveBack -> slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) } +
-            scaleIn(
-                animationSpec = expressiveSpatialDefault(reduced = false),
-                initialScale = 0.95f,
-            )
-        else -> slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
-    }
+    /** Pop: returning page glides back from one-third left; pure iOS slide, no scale or fade. */
+    fun popEnter(reduced: Boolean = false, predictiveBack: Boolean = false): EnterTransition =
+        if (reduced) EnterTransition.None else slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
 
-    /**
-     * Pop: dismissed page slides off to the right; no opacity fade.
-     * When [predictiveBack] is enabled, pairs the slide with a subtle 1.0 -> 0.90
-     * Material 3 Expressive spring scale-out.
-     */
-    fun popExit(reduced: Boolean = false, predictiveBack: Boolean = false): ExitTransition = when {
-        reduced -> ExitTransition.None
-        predictiveBack -> slideOutHorizontally(pageOffsetSpec()) { width -> width } +
-            scaleOut(
-                animationSpec = expressiveSpatialDefault(reduced = false),
-                targetScale = 0.90f,
-            )
-        else -> slideOutHorizontally(pageOffsetSpec()) { width -> width }
-    }
+    /** Pop: dismissed page slides off to the right; pure iOS slide, no scale or fade. */
+    fun popExit(reduced: Boolean = false, predictiveBack: Boolean = false): ExitTransition =
+        if (reduced) ExitTransition.None else slideOutHorizontally(pageOffsetSpec()) { width -> width }
 
     /** Brisk iOS-style scale spring for dialogs and anchored menus (no fade); instant when [reduced]. */
     fun popupScaleSpec(reduced: Boolean = false): FiniteAnimationSpec<Float> =
@@ -311,14 +287,14 @@ internal fun DisableDialogWindowAnimation() {
 }
 
 internal const val DIALOG_BLUR_RADIUS_DP = 22
-internal const val DIALOG_BLUR_DIM_AMOUNT = 0.36f
-internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0.5f
+internal const val DIALOG_BLUR_DIM_AMOUNT = 0f
+internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0f
 
 /**
- * Applies the dialog window scrim: on API 31+ when cross-window blur is
- * enabled by the system, enables `FLAG_BLUR_BEHIND` with a 22dp blur radius
- * and a softer `0.36f` dim so the blurred backdrop breathes through; otherwise
- * falls back to the web's `0.5f` dim.
+ * Configures the dialog backdrop without darkening the underlying screen:
+ * always clears `FLAG_DIM_BEHIND` and sets `dimAmount = 0f`, and on API 31+
+ * keeps subtle cross-window blur when supported by the system so centered
+ * dialogs stand out cleanly over a bright backdrop.
  *
  * Fully guarded with [runCatching] so Robolectric and quirky OEM window
  * managers never throw.
@@ -339,6 +315,7 @@ internal fun applyWebDialogScrim(view: View, blurRadiusPx: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             applyWebDialogScrimApi31(window, view.context, blurRadiusPx)
         } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
         }
     }
@@ -352,7 +329,10 @@ internal fun applyWebDialogScrimApi31(window: Window, context: Context, blurRadi
         val blurEnabled = windowManager?.isCrossWindowBlurEnabled == true
         applyWindowScrimConfig(window, blurRadiusPx, blurEnabled)
     }.onFailure {
-        runCatching { window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT) }
+        runCatching {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
+        }
     }
 }
 
@@ -362,6 +342,7 @@ internal fun applyWindowScrimConfig(
     blurRadiusPx: Int,
     crossWindowBlurEnabled: Boolean,
 ) {
+    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
     if (crossWindowBlurEnabled && blurRadiusPx > 0) {
         window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         val attrs = window.attributes

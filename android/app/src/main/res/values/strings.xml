@@ -1257,7 +1257,7 @@
     <string name="pending_row_parked">Stopped. Not sent yet</string>
     <string name="pending_action_send_parked">Send</string>
     <string name="pending_action_resume_and_send">Resume and send</string>
-    <string name="send_status_sending">Sending…</string>
+    <string name="send_status_sending">Sending</string>
     <string name="send_status_failed">Not sent</string>
     <string name="send_action_retry">Retry</string>
     <string name="send_action_cancel_sending">Cancel sending</string>

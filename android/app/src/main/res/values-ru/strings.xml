@@ -1246,7 +1246,7 @@
     <string name="pending_row_parked">Остановлено · ещё не отправлено</string>
     <string name="pending_action_send_parked">Отправить</string>
     <string name="pending_action_resume_and_send">Возобновить и отправить</string>
-    <string name="send_status_sending">Отправка…</string>
+    <string name="send_status_sending">Отправка</string>
     <string name="send_status_failed">Не отправлено</string>
     <string name="send_action_retry">Повторить</string>
     <string name="send_action_cancel_sending">Отменить отправку</string>
