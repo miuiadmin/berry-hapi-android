@@ -7,6 +7,7 @@ import android.view.View
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -64,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -139,6 +141,7 @@ import app.hapi.companion.feature.chat.attachments.rememberChipThumbnail
 import app.hapi.companion.feature.settings.ComposerEnterBehavior
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.HapiNoteGlyph
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.HapiPalette
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
@@ -2118,6 +2121,19 @@ private fun ComposerSecondarySend(onClick: () -> Unit, enabled: Boolean = true, 
         animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 620f),
         label = "composer-secondary-send-scale",
     )
+    val launchScale = remember { Animatable(1f) }
+    var launchTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(launchTick, reducedMotion) {
+        if (launchTick == 0 || reducedMotion) {
+            if (launchScale.value != 1f) launchScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        launchScale.snapTo(0.84f)
+        launchScale.animateTo(
+            targetValue = 1f,
+            animationSpec = BerryDesign.sendBubbleSpring(),
+        )
+    }
     Box(
         contentAlignment = Alignment.BottomCenter,
         modifier = modifier
@@ -2135,6 +2151,7 @@ private fun ComposerSecondarySend(onClick: () -> Unit, enabled: Boolean = true, 
                     enabled = enabled,
                     onClick = {
                         performSendConfirmHaptic(view)
+                        if (!reducedMotion) launchTick++
                         onClick()
                     },
                 )
@@ -2151,9 +2168,10 @@ private fun ComposerSecondarySend(onClick: () -> Unit, enabled: Boolean = true, 
                     .width(ComposerSecondarySendWidth)
                     .height(ComposerSecondarySendCapsuleHeight)
                     .graphicsLayer {
+                        val combinedScale = pressScale * launchScale.value
                         alpha = if (enabled) 1f else DisabledOpacity
-                        scaleX = pressScale
-                        scaleY = pressScale
+                        scaleX = combinedScale
+                        scaleY = combinedScale
                     }
                     .clip(CircleShape)
                     .background(tokens.button)
@@ -2322,6 +2340,19 @@ private fun PrimaryActionButton(
         animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 620f),
         label = "composer-primary-scale",
     )
+    val launchScale = remember { Animatable(1f) }
+    var launchTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(launchTick, reducedMotion) {
+        if (launchTick == 0 || reducedMotion) {
+            if (launchScale.value != 1f) launchScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        launchScale.snapTo(0.84f)
+        launchScale.animateTo(
+            targetValue = 1f,
+            animationSpec = BerryDesign.sendBubbleSpring(),
+        )
+    }
 
     Box(modifier) {
         // Outer 56x48 touch target: indication = null so the 48dp hit box never paints a grey rectangle.
@@ -2338,6 +2369,7 @@ private fun PrimaryActionButton(
                     onClick = {
                         if (face == ComposerPrimaryFace.Send || face == ComposerPrimaryFace.ScratchlistSend) {
                             performSendConfirmHaptic(view)
+                            if (!reducedMotion) launchTick++
                         }
                         onTap?.invoke()
                     },
@@ -2364,8 +2396,9 @@ private fun PrimaryActionButton(
                     .width(ComposerPrimaryWidth)
                     .height(ComposerPrimaryCapsuleHeight)
                     .graphicsLayer {
-                        scaleX = pressScale
-                        scaleY = pressScale
+                        val combinedScale = pressScale * launchScale.value
+                        scaleX = combinedScale
+                        scaleY = combinedScale
                     }
                     .clip(CircleShape)
                     .background(fill)

@@ -287,16 +287,17 @@ internal fun DisableDialogWindowAnimation() {
     }
 }
 
-internal const val DIALOG_BLUR_RADIUS_DP = 0
+internal const val DIALOG_BLUR_RADIUS_DP = 18
 internal const val DIALOG_BLUR_DIM_AMOUNT = 0f
 internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0f
 
 /**
- * Configures the dialog backdrop cleanly without darkening or cross-window
- * blurring the underlying screen: always clears both `FLAG_DIM_BEHIND`
- * (`dimAmount = 0f`) and `FLAG_BLUR_BEHIND` (`blurBehindRadius = 0`) so
- * floating dialogs cast a pure diffuse shadow with zero bottom blur layering
- * seams across navigation bar / IME boundaries.
+ * Configures the **Berry Design** modal dialog backdrop:
+ * - Never darkens the screen (`FLAG_DIM_BEHIND` always cleared, `dimAmount = 0f`).
+ * - Extends the dialog window edge-to-edge behind system bars and disables
+ *   Android's automatic navigation/status bar contrast scrim so cross-window
+ *   blur (`FLAG_BLUR_BEHIND`, 18dp on API 31+ when supported) softens complex
+ *   backgrounds uniformly from top to bottom with zero horizontal layering seam.
  *
  * Fully guarded with [runCatching] so Robolectric and quirky OEM window
  * managers never throw.
@@ -304,14 +305,17 @@ internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0f
 @Composable
 internal fun WebDialogScrim() {
     val view = LocalView.current
+    val density = LocalDensity.current
+    val blurRadiusPx = remember(density) { with(density) { DIALOG_BLUR_RADIUS_DP.dp.roundToPx() } }
     SideEffect {
-        applyWebDialogScrim(view, blurRadiusPx = 0)
+        applyWebDialogScrim(view, blurRadiusPx)
     }
 }
 
 internal fun applyWebDialogScrim(view: View, blurRadiusPx: Int) {
     runCatching {
         val window = (view.parent as? DialogWindowProvider)?.window ?: return
+        configureEdgeToEdgeDialogWindow(window)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             applyWebDialogScrimApi31(window, view.context, blurRadiusPx)
         } else {
@@ -321,10 +325,35 @@ internal fun applyWebDialogScrim(view: View, blurRadiusPx: Int) {
     }
 }
 
+private fun configureEdgeToEdgeDialogWindow(window: Window) {
+    runCatching {
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            if (attrs != null) {
+                attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.S)
 internal fun applyWebDialogScrimApi31(window: Window, context: Context, blurRadiusPx: Int) {
     runCatching {
-        applyWindowScrimConfig(window, blurRadiusPx = 0, crossWindowBlurEnabled = false)
+        val windowManager = window.windowManager
+            ?: context.getSystemService(WindowManager::class.java)
+        val blurEnabled = windowManager?.isCrossWindowBlurEnabled == true
+        applyWindowScrimConfig(window, blurRadiusPx, blurEnabled)
     }.onFailure {
         runCatching {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -341,13 +370,23 @@ internal fun applyWindowScrimConfig(
     crossWindowBlurEnabled: Boolean,
 ) {
     window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-    val attrs = window.attributes
-    if (attrs != null) {
-        attrs.blurBehindRadius = 0
-        window.attributes = attrs
+    if (crossWindowBlurEnabled && blurRadiusPx > 0) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        val attrs = window.attributes
+        if (attrs != null) {
+            attrs.blurBehindRadius = blurRadiusPx
+            window.attributes = attrs
+        }
+        window.setDimAmount(DIALOG_BLUR_DIM_AMOUNT)
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        val attrs = window.attributes
+        if (attrs != null) {
+            attrs.blurBehindRadius = 0
+            window.attributes = attrs
+        }
+        window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
     }
-    window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
 }
 
 /**

@@ -127,7 +127,13 @@ fun HapiAlertDialog(
         20.dp
     }
     val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
-    Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
         DisableDialogWindowAnimation()
         WebDialogScrim()
         val motion = rememberIosPopupMotion(initialScale = 0.94f, initialOffsetY = 12.dp)

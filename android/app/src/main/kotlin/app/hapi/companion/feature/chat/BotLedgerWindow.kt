@@ -28,6 +28,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapiTokens
 
 /** Interpret Web's 640px breakpoint using the width the Android chat actually has. */
@@ -47,13 +48,18 @@ internal fun BotLedgerPresentation(
     }
     BackHandler(onBack = onDismiss)
     val tokens = MaterialTheme.hapiTokens
-    Box(modifier.background(tokens.bg).testTag("bot-ledger-docked")) {
+    val canvas = BerryDesign.groupedCanvas(tokens)
+    Box(modifier.background(canvas).testTag("bot-ledger-docked")) {
         Box(
             Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime)),
         ) { content() }
-        VerticalDivider(Modifier.align(Alignment.CenterStart).fillMaxHeight(), color = tokens.divider)
+        VerticalDivider(
+            Modifier.align(Alignment.CenterStart).fillMaxHeight(),
+            thickness = 0.5.dp,
+            color = BerryDesign.insetDivider(tokens),
+        )
     }
 }
 
@@ -111,7 +117,7 @@ internal fun BotLedgerWindow(
                 isAppearanceLightNavigationBars = !tokens.isDark
             }
         }
-        Box(Modifier.fillMaxSize().background(tokens.bg).testTag("bot-ledger-window")) {
+        Box(Modifier.fillMaxSize().background(BerryDesign.groupedCanvas(tokens)).testTag("bot-ledger-window")) {
             Box(
                 Modifier
                     .fillMaxSize()

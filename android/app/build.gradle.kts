@@ -108,7 +108,7 @@ android {
             .get()
         // Berry version = <our semver>-<upstream release it tracks>.
         versionName = providers.gradleProperty("berryVersionName")
-            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.8-v29.270-stack"))
+            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.9-v29.270-stack"))
             .get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

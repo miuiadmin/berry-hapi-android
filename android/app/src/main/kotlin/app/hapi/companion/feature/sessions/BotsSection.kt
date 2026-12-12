@@ -349,7 +349,7 @@ private fun BotRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(app.hapi.companion.ui.theme.BerryDesign.ControlShape)
             .background(rowBackground)
             .then(
                 if (homeSessionId != null) {
@@ -416,25 +416,12 @@ private fun BotRow(
         )
         if (needs > 0) {
             Spacer(modifier = Modifier.width(8.dp))
-            val badgeText = if (needs > 99) "99+" else needs.toString()
             val badgeDesc = stringResource(R.string.bots_needs_you_badge, needs)
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 18.dp, minHeight = 16.dp)
-                    .clip(CircleShape)
-                    .background(HapiPalette.red600)
-                    .padding(horizontal = 5.dp)
-                    .semantics { contentDescription = badgeDesc }
-                    .testTag("bot-needs-you-badge"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = badgeText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                )
-            }
+            app.hapi.companion.ui.theme.BerryCountBadge(
+                count = needs,
+                contentDescription = badgeDesc,
+                modifier = Modifier.testTag("bot-needs-you-badge"),
+            )
         }
         if (homeSessionId == null && bot.state == "failed") {
             Spacer(modifier = Modifier.width(8.dp))

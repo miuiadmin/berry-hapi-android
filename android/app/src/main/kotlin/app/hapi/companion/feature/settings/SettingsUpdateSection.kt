@@ -205,7 +205,7 @@ private fun UpdateLine(text: String, tag: String, error: Boolean = false, dim: B
 @Composable
 private fun UpdateButtons(content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )

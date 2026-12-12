@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,6 +95,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -122,7 +124,10 @@ import app.hapi.companion.ui.components.HapiDialogError
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.Text
 import app.hapi.companion.ui.components.rememberReducedMotion
+import app.hapi.companion.ui.theme.BerryCountBadge
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.HapiTokenSet
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.catalog.Flavors
@@ -160,6 +165,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private fun berryInsetSurface(tokens: HapiTokenSet): Color =
+    if (tokens.isDark) Color.White.copy(alpha = 0.06f) else Color(0xFFF6F7F8)
+
 /** Phone bar below the chat header (`web/src/components/Bots/BotLedgerBar.tsx`). */
 @Composable
 fun BotLedgerBar(
@@ -176,90 +184,115 @@ fun BotLedgerBar(
     val workers = bot.counts.workers
     val desc = stringResource(if (active) R.string.bots_ledger_close else R.string.bots_ledger_open)
     val showAmberTag = displayStatus?.key == BotStatusKey.PAUSED || displayStatus?.key == BotStatusKey.MACHINE_OFFLINE
+    val pillShape = BerryDesign.ControlShape
+    val barFill = when {
+        active -> tokens.link.copy(alpha = if (tokens.isDark) 0.14f else 0.08f)
+        tokens.isDark -> BerryDesign.elevatedSurface(tokens)
+        else -> BerryDesign.groupedCanvas(tokens)
+    }
+    val barRim = if (active) {
+        tokens.link.copy(alpha = if (tokens.isDark) 0.32f else 0.24f)
+    } else {
+        BerryDesign.whisperRim(tokens)
+    }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
+    Column(modifier = modifier.fillMaxWidth().background(tokens.bg)) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
-                .background(tokens.bg)
-                .clickable(onClick = onToggle)
-                .semantics { contentDescription = desc }
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .testTag("bot-ledger-bar"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Icon(
-                imageVector = HapiIcons.Ledger,
-                contentDescription = null,
-                tint = MaterialTheme.hapi.hint,
-                modifier = Modifier.size(16.dp),
-            )
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(6.dp)
-                    .background(dotColor, CircleShape)
-                    .testTag("bot-ledger-bar-status-dot"),
-            )
-            Text(
-                text = stringResource(R.string.bots_ledger_title),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = tokens.fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (showAmberTag && displayStatus != null) {
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(pillShape)
+                    .background(barFill, pillShape)
+                    .border(0.5.dp, barRim, pillShape)
+                    .clickable(onClick = onToggle)
+                    .semantics { contentDescription = desc }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("bot-ledger-bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(tokens.badgeWarningBg)
-                        .border(1.dp, tokens.badgeWarningBorder, CircleShape)
-                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                        .testTag("bot-ledger-bar-status-tag"),
-                ) {
-                    Text(
-                        text = stringResource(ledgerStatusLabelRes(displayStatus)),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = tokens.badgeWarningText,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Box(modifier = Modifier.weight(1f))
-            if (working > 0) {
-                LedgerStatChip(
-                    text = stringResource(R.string.berry_bot_bar_working, working),
-                    tag = "bot-ledger-bar-working",
-                )
-            }
-            if (workers > 0) {
-                LedgerStatChip(
-                    text = stringResource(R.string.berry_bot_bar_workers, workers),
-                    tag = "bot-ledger-bar-workers",
-                )
-            }
-            if (needs > 0) {
-                val badgeText = if (needs > 99) "99+" else needs.toString()
-                val badgeDesc = stringResource(R.string.bots_needs_you_badge, needs)
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 18.dp, minHeight = 16.dp)
-                        .clip(CircleShape)
-                        .background(HapiPalette.red600)
-                        .padding(horizontal = 5.dp)
-                        .semantics { contentDescription = badgeDesc }
-                        .testTag("bot-ledger-bar-badge"),
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (active) {
+                                tokens.link.copy(alpha = if (tokens.isDark) 0.20f else 0.12f)
+                            } else {
+                                BerryDesign.iconChipFill(tokens)
+                            },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = badgeText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Icon(
+                        imageVector = HapiIcons.Ledger,
+                        contentDescription = null,
+                        tint = if (active) tokens.link else MaterialTheme.hapi.hint,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(dotColor, CircleShape)
+                        .testTag("bot-ledger-bar-status-dot"),
+                )
+                Text(
+                    text = stringResource(R.string.bots_ledger_title),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (showAmberTag && displayStatus != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(tokens.badgeWarningBg)
+                            .border(0.5.dp, tokens.badgeWarningBorder.copy(alpha = 0.7f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .testTag("bot-ledger-bar-status-tag"),
+                    ) {
+                        Text(
+                            text = stringResource(ledgerStatusLabelRes(displayStatus)),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.badgeWarningText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f))
+                if (working > 0) {
+                    LedgerStatChip(
+                        text = stringResource(R.string.berry_bot_bar_working, working),
+                        tag = "bot-ledger-bar-working",
+                    )
+                }
+                if (workers > 0) {
+                    LedgerStatChip(
+                        text = stringResource(R.string.berry_bot_bar_workers, workers),
+                        tag = "bot-ledger-bar-workers",
+                    )
+                }
+                if (needs > 0) {
+                    val badgeDesc = stringResource(R.string.bots_needs_you_badge, needs)
+                    BerryCountBadge(
+                        count = needs,
+                        contentDescription = badgeDesc,
+                        modifier = Modifier.testTag("bot-ledger-bar-badge"),
+                    )
+                }
+                LedgerChevron(expanded = active, size = 14.dp)
             }
-            LedgerChevron(expanded = active, size = 14.dp)
         }
-        HorizontalDivider(color = tokens.divider)
+        HorizontalDivider(thickness = 0.5.dp, color = BerryDesign.insetDivider(tokens))
     }
 }
 
@@ -269,13 +302,14 @@ private fun LedgerStatChip(text: String, tag: String) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(tokens.subtleBg)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .background(BerryDesign.badgeFill(tokens))
+            .border(0.5.dp, BerryDesign.whisperRim(tokens), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
             .testTag(tag),
     ) {
         Text(
             text = text,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.hapi.hint,
             maxLines = 1,
@@ -456,7 +490,7 @@ internal fun BotLedgerSheetContent(
 
     Surface(
         modifier = modifier.fillMaxSize().testTag("bot-ledger-sheet"),
-        color = tokens.bg,
+        color = BerryDesign.groupedCanvas(tokens),
         contentColor = tokens.fg,
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -504,10 +538,8 @@ internal fun BotLedgerSheetContent(
                         archiveConfirmOpen = true
                     },
                 )
-                HorizontalDivider(color = tokens.divider)
                 if (showBody) {
                     LedgerTabs(state.activeTab, state.needsYou.size, split.inProgress.size, split.done.size, onSelectTab)
-                    HorizontalDivider(color = tokens.divider)
                     if (!compact && hasFeedback) {
                         LedgerFeedback(
                             state, onRetry, onTogglePaused, retryAction, dismissAction,
@@ -537,14 +569,20 @@ internal fun BotLedgerSheetContent(
                                     .padding(top = 8.dp)
                                     .graphicsLayer {
                                         alpha = if (pullRefreshing) 1f else fraction.coerceIn(0f, 1f)
-                                    },
+                                    }
+                                    .shadow(
+                                        elevation = 6.dp,
+                                        shape = CircleShape,
+                                        clip = false,
+                                        ambientColor = BerryDesign.shadowAmbient(tokens),
+                                        spotColor = BerryDesign.shadowSpot(tokens),
+                                    ),
                                 shape = CircleShape,
                                 color = tokens.dialogBg,
-                                border = BorderStroke(1.dp, tokens.border),
-                                shadowElevation = 4.dp,
+                                border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
@@ -574,9 +612,24 @@ internal fun BotLedgerSheetContent(
                         modifier = Modifier.fillMaxSize().testTag("bot-ledger-body"),
                         state = listState,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (!showBody) {
+                            if (!compact && bot != null) {
+                                item(key = "bot-hero") {
+                                    BotHeroCard(
+                                        bot = bot,
+                                        pauseInMenu = pauseInMenu,
+                                        pauseBusy = state.pauseBusy,
+                                        archiveBusy = state.archiveBusy,
+                                        showPurposeAndBanner = false,
+                                        purposeExpanded = purposeExpanded,
+                                        onTogglePaused = onTogglePaused,
+                                        onTogglePurpose = { purposeExpanded = !purposeExpanded },
+                                        onEditPurpose = { editPurposeOpen = true },
+                                    )
+                                }
+                            }
                             item(key = "initial-state") {
                                 LedgerInitialState(
                                     loading = state.loading,
@@ -591,26 +644,42 @@ internal fun BotLedgerSheetContent(
                                     LedgerFeedback(state, onRetry, onTogglePaused, retryAction, dismissAction)
                                 }
                             }
-                            if (bot?.state == "paused") {
-                                item(key = "paused-banner") {
-                                    LedgerPausedBanner(
-                                        busy = state.pauseBusy || state.archiveBusy,
-                                        onResume = onTogglePaused,
-                                    )
-                                }
-                            }
                             if (bot != null) {
-                                val purpose = bot.purpose.trim()
-                                val canEditPurpose = bot.state != "archived"
-                                if (purpose.isNotEmpty() || canEditPurpose) {
-                                    item(key = "bot-purpose") {
-                                        LedgerPurpose(
-                                            purpose = purpose,
-                                            expanded = purposeExpanded,
-                                            canEdit = canEditPurpose,
-                                            onToggle = { purposeExpanded = !purposeExpanded },
-                                            onEdit = { editPurposeOpen = true },
+                                if (!compact) {
+                                    item(key = "bot-hero") {
+                                        BotHeroCard(
+                                            bot = bot,
+                                            pauseInMenu = pauseInMenu,
+                                            pauseBusy = state.pauseBusy,
+                                            archiveBusy = state.archiveBusy,
+                                            showPurposeAndBanner = true,
+                                            purposeExpanded = purposeExpanded,
+                                            onTogglePaused = onTogglePaused,
+                                            onTogglePurpose = { purposeExpanded = !purposeExpanded },
+                                            onEditPurpose = { editPurposeOpen = true },
                                         )
+                                    }
+                                } else {
+                                    if (bot.state == "paused") {
+                                        item(key = "paused-banner") {
+                                            LedgerPausedBanner(
+                                                busy = state.pauseBusy || state.archiveBusy,
+                                                onResume = onTogglePaused,
+                                            )
+                                        }
+                                    }
+                                    val purpose = bot.purpose.trim()
+                                    val canEditPurpose = bot.state != "archived"
+                                    if (purpose.isNotEmpty() || canEditPurpose) {
+                                        item(key = "bot-purpose") {
+                                            LedgerPurpose(
+                                                purpose = purpose,
+                                                expanded = purposeExpanded,
+                                                canEdit = canEditPurpose,
+                                                onToggle = { purposeExpanded = !purposeExpanded },
+                                                onEdit = { editPurposeOpen = true },
+                                            )
+                                        }
                                     }
                                 }
                                 item(key = "bot-config") {
@@ -654,8 +723,14 @@ internal fun BotLedgerSheetContent(
                             if (inlineWorkers) {
                                 item(key = "workers") {
                                     BotWorkersFooter(
-                                        state.workers, workersExpanded, { workersExpanded = !workersExpanded },
-                                        workerMaxHeight, workerList, ::sessionLabel, onOpenSession,
+                                        workers = state.workers,
+                                        open = workersExpanded,
+                                        onToggle = { workersExpanded = !workersExpanded },
+                                        listMaxHeight = workerMaxHeight,
+                                        listState = workerList,
+                                        sessionLabel = ::sessionLabel,
+                                        onOpenSession = onOpenSession,
+                                        inline = true,
                                     )
                                 }
                             }
@@ -664,8 +739,14 @@ internal fun BotLedgerSheetContent(
                 }
                 if (showBody && !inlineWorkers) {
                     BotWorkersFooter(
-                        state.workers, workersExpanded, { workersExpanded = !workersExpanded },
-                        workerMaxHeight, workerList, ::sessionLabel, onOpenSession,
+                        workers = state.workers,
+                        open = workersExpanded,
+                        onToggle = { workersExpanded = !workersExpanded },
+                        listMaxHeight = workerMaxHeight,
+                        listState = workerList,
+                        sessionLabel = ::sessionLabel,
+                        onOpenSession = onOpenSession,
+                        inline = false,
                     )
                 }
             }
@@ -824,12 +905,13 @@ private fun EditBotPurposeDialog(
 private fun LedgerPausedBanner(
     busy: Boolean,
     onResume: () -> Unit,
+    inset: Boolean = false,
 ) {
     val tokens = MaterialTheme.hapiTokens
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = if (inset) BerryDesign.ControlShape else BerryDesign.FloatingShape,
         color = tokens.badgeWarningBg,
-        border = BorderStroke(1.dp, tokens.badgeWarningBorder),
+        border = BorderStroke(0.5.dp, tokens.badgeWarningBorder.copy(alpha = 0.75f)),
         modifier = Modifier.fillMaxWidth().testTag("bot-ledger-paused-banner"),
     ) {
         Row(
@@ -837,12 +919,20 @@ private fun LedgerPausedBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = HapiIcons.ToolAlertTriangle,
-                contentDescription = null,
-                tint = tokens.badgeWarningText,
-                modifier = Modifier.size(18.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(BerryDesign.IconChipShape)
+                    .background(tokens.badgeWarningText.copy(alpha = if (tokens.isDark) 0.18f else 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = HapiIcons.ToolAlertTriangle,
+                    contentDescription = null,
+                    tint = tokens.badgeWarningText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -865,7 +955,7 @@ private fun LedgerPausedBanner(
                 enabled = !busy,
                 variant = HapiButtonVariant.Filled,
                 size = HapiButtonSize.Small,
-                modifier = Modifier.heightIn(min = 48.dp).testTag("bot-ledger-paused-resume-button"),
+                modifier = Modifier.heightIn(min = 44.dp).testTag("bot-ledger-paused-resume-button"),
             )
         }
     }
@@ -897,116 +987,142 @@ private fun BotConfigCard(
         if (bot.machineOnline) R.string.berry_bot_config_machine_online else R.string.bots_status_machine_offline,
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(tokens.subtleBg)
-            .testTag("bot-config-section"),
+    Surface(
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        modifier = Modifier.fillMaxWidth().testTag("bot-config-section"),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = onToggle)
-                .semantics { stateDescription = expandedLabel }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("bot-config-toggle"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = HapiIcons.Info,
-                contentDescription = null,
-                tint = MaterialTheme.hapi.hint,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = stringResource(R.string.berry_bot_config_title),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.fg,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = agentLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.hapi.hint,
-                maxLines = 1,
-            )
-            LedgerChevron(expanded)
-        }
-        LedgerAnimatedVisibility(visible = expanded) {
-            Column(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
-                    .testTag("bot-config-body"),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .semantics { stateDescription = expandedLabel }
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("bot-config-toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HorizontalDivider(color = tokens.divider)
-                ConfigInfoRow(label = stringResource(R.string.berry_bot_config_agent), value = agentLabel)
-                ConfigInfoRow(label = stringResource(R.string.berry_bot_config_model), value = modelLabel)
-                ConfigInfoRow(label = stringResource(R.string.berry_bot_config_permission), value = permissionLabel)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(BerryDesign.IconChipShape)
+                        .background(BerryDesign.iconChipFill(tokens)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = HapiIcons.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.hapi.hint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.berry_bot_config_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.fg,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(BerryDesign.badgeFill(tokens))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.berry_bot_config_machine),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = agentLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.hapi.hint,
+                        maxLines = 1,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(Modifier.size(6.dp).background(machineStatusColor, CircleShape))
-                        Text(
-                            text = machineStatusLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = machineStatusColor,
-                        )
-                    }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                LedgerChevron(expanded)
+            }
+            LedgerAnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                        .testTag("bot-config-body"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    HorizontalDivider(thickness = 0.5.dp, color = BerryDesign.insetDivider(tokens))
+                    ConfigInfoRow(label = stringResource(R.string.berry_bot_config_agent), value = agentLabel)
+                    ConfigInfoRow(label = stringResource(R.string.berry_bot_config_model), value = modelLabel)
+                    ConfigInfoRow(label = stringResource(R.string.berry_bot_config_permission), value = permissionLabel)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = stringResource(R.string.berry_bot_config_home_dir),
+                            text = stringResource(R.string.berry_bot_config_machine),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.hapi.hint,
                         )
-                        Text(
-                            text = bot.homeDir,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = tokens.fg,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("bot-config-homedir"),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(machineStatusColor.copy(alpha = if (tokens.isDark) 0.16f else 0.10f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).background(machineStatusColor, CircleShape))
+                            Text(
+                                text = machineStatusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = machineStatusColor,
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(bot.homeDir))
-                            copied = true
-                        },
-                        modifier = Modifier.size(48.dp).testTag("bot-config-copy-homedir"),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(BerryDesign.ControlShape)
+                            .background(berryInsetSurface(tokens))
+                            .border(0.5.dp, BerryDesign.whisperRim(tokens), BerryDesign.ControlShape)
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = if (copied) HapiIcons.Check else HapiIcons.Copy,
-                            contentDescription = stringResource(
-                                if (copied) R.string.berry_bot_copied else R.string.berry_bot_copy_home_dir,
-                            ),
-                            tint = if (copied) tokens.badgeSuccessText else MaterialTheme.hapi.hint,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.berry_bot_config_home_dir),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.hapi.hint,
+                            )
+                            Text(
+                                text = bot.homeDir,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = tokens.fg,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("bot-config-homedir"),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(bot.homeDir))
+                                copied = true
+                            },
+                            modifier = Modifier.size(44.dp).testTag("bot-config-copy-homedir"),
+                        ) {
+                            Icon(
+                                imageVector = if (copied) HapiIcons.Check else HapiIcons.Copy,
+                                contentDescription = stringResource(
+                                    if (copied) R.string.berry_bot_copied else R.string.berry_bot_copy_home_dir,
+                                ),
+                                tint = if (copied) tokens.badgeSuccessText else MaterialTheme.hapi.hint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1039,6 +1155,44 @@ private fun ConfigInfoRow(label: String, value: String) {
 }
 
 @Composable
+private fun LedgerFloatingIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    iconSize: Dp = 20.dp,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(
+                elevation = 6.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = BerryDesign.shadowAmbient(tokens),
+                spotColor = BerryDesign.shadowSpot(tokens),
+            )
+            .clip(CircleShape)
+            .background(tokens.dialogBg)
+            .border(0.5.dp, BerryDesign.whisperRim(tokens), CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tokens.fg,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
 private fun LedgerHeader(
     bot: BotSummary?,
     compact: Boolean,
@@ -1057,55 +1211,57 @@ private fun LedgerHeader(
     val isPaused = bot?.state == "paused"
     val pauseLabel = stringResource(if (isPaused) R.string.bots_ledger_resume else R.string.bots_ledger_pause)
     var menuOpen by remember { mutableStateOf(false) }
+    val buttonSize = if (compact) 40.dp else 42.dp
 
-    Column(Modifier.fillMaxWidth().padding(top = if (compact) 0.dp else 4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = if (compact) 6.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Column(Modifier.weight(1f).padding(vertical = if (compact) 4.dp else 0.dp)) {
-                Text(
-                    text = stringResource(R.string.bots_ledger_title),
-                    style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.semantics { heading() },
-                )
-                if (compact && bot != null) LedgerIdentity(bot, compact = true)
-            }
-            if (archivable || editablePurpose || (pauseInMenu && pausable)) {
-                IconButton(
-                    onClick = { menuOpen = true },
-                    modifier = Modifier.size(48.dp).testTag("bot-ledger-more-button"),
-                ) {
-                    Icon(HapiIcons.MoreVertical, stringResource(R.string.session_more_actions), tint = tokens.fg, modifier = Modifier.size(21.dp))
-                }
-            }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(48.dp).testTag("bot-ledger-close-button"),
-            ) {
-                Icon(HapiIcons.X, stringResource(R.string.bots_ledger_close), tint = tokens.fg, modifier = Modifier.size(22.dp))
-            }
-        }
-        if (!compact && bot != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f)) { LedgerIdentity(bot, compact = false) }
-                if (pausable && !pauseInMenu) {
-                    HapiButton(
-                        label = pauseLabel,
-                        onClick = onTogglePaused,
-                        enabled = !pauseBusy && !archiveBusy,
-                        variant = if (isPaused) HapiButtonVariant.Filled else HapiButtonVariant.Outline,
-                        size = HapiButtonSize.Small,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("bot-ledger-pause-button"),
+            Text(
+                text = stringResource(R.string.bots_ledger_title),
+                style = if (compact) {
+                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                } else {
+                    MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 20.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold,
                     )
-                }
+                },
+                color = tokens.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (compact && bot != null) {
+                LedgerIdentity(bot, compact = true)
             }
         }
+        if (archivable || editablePurpose || (pauseInMenu && pausable)) {
+            LedgerFloatingIconButton(
+                icon = HapiIcons.MoreVertical,
+                contentDescription = stringResource(R.string.session_more_actions),
+                onClick = { menuOpen = true },
+                size = buttonSize,
+                iconSize = 19.dp,
+                modifier = Modifier.testTag("bot-ledger-more-button"),
+            )
+        }
+        LedgerFloatingIconButton(
+            icon = HapiIcons.X,
+            contentDescription = stringResource(R.string.bots_ledger_close),
+            onClick = onDismiss,
+            size = buttonSize,
+            iconSize = 20.dp,
+            modifier = Modifier.testTag("bot-ledger-close-button"),
+        )
     }
 
     if (menuOpen) {
@@ -1158,28 +1314,130 @@ private fun LedgerHeader(
 }
 
 @Composable
-private fun LedgerIdentity(bot: BotSummary, compact: Boolean) {
+private fun BotHeroCard(
+    bot: BotSummary,
+    pauseInMenu: Boolean,
+    pauseBusy: Boolean,
+    archiveBusy: Boolean,
+    showPurposeAndBanner: Boolean,
+    purposeExpanded: Boolean,
+    onTogglePaused: () -> Unit,
+    onTogglePurpose: () -> Unit,
+    onEditPurpose: () -> Unit,
+) {
     val tokens = MaterialTheme.hapiTokens
-    Text(
-        text = bot.name,
-        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
-        color = tokens.fg,
-        maxLines = if (compact) 1 else 2,
-        overflow = TextOverflow.Ellipsis,
-    )
+    val pausable = bot.state == "active" || bot.state == "paused"
+    val isPaused = bot.state == "paused"
+    val pauseLabel = stringResource(if (isPaused) R.string.bots_ledger_resume else R.string.bots_ledger_pause)
+    val purpose = bot.purpose.trim()
+    val canEditPurpose = bot.state != "archived"
+
+    Surface(
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        modifier = Modifier.fillMaxWidth().testTag("bot-hero-card"),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(BerryDesign.avatarFill(tokens))
+                        .border(0.5.dp, BerryDesign.whisperRim(tokens), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = HapiIcons.Bot,
+                        contentDescription = null,
+                        tint = tokens.fg,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = bot.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = tokens.fg,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    LedgerStatusCapsule(bot)
+                }
+                if (pausable && !pauseInMenu) {
+                    HapiButton(
+                        label = pauseLabel,
+                        onClick = onTogglePaused,
+                        enabled = !pauseBusy && !archiveBusy,
+                        variant = if (isPaused) HapiButtonVariant.Filled else HapiButtonVariant.Outline,
+                        size = HapiButtonSize.Small,
+                        modifier = Modifier.heightIn(min = 44.dp).testTag("bot-ledger-pause-button"),
+                    )
+                }
+            }
+
+            if (showPurposeAndBanner && isPaused) {
+                LedgerPausedBanner(
+                    busy = pauseBusy || archiveBusy,
+                    onResume = onTogglePaused,
+                    inset = true,
+                )
+            }
+
+            if (showPurposeAndBanner && (purpose.isNotEmpty() || canEditPurpose)) {
+                HorizontalDivider(thickness = 0.5.dp, color = BerryDesign.insetDivider(tokens))
+                LedgerPurposeContent(
+                    purpose = purpose,
+                    expanded = purposeExpanded,
+                    canEdit = canEditPurpose,
+                    onToggle = onTogglePurpose,
+                    onEdit = onEditPurpose,
+                    inset = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LedgerStatusCapsule(bot: BotSummary) {
+    val tokens = MaterialTheme.hapiTokens
     val status = botDisplayStatus(bot)
     val label = status?.let(::ledgerStatusLabelRes) ?: if (bot.state == "archived") R.string.bots_status_archived else return
     val color = botStatusColor(status, tokens)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(6.dp).background(color, CircleShape))
-        Text(
-            text = stringResource(label),
-            style = MaterialTheme.typography.bodySmall,
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(color.copy(alpha = if (tokens.isDark) 0.16f else 0.10f))
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(Modifier.size(6.dp).background(color, CircleShape))
+            Text(
+                text = stringResource(label),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         // Web puts the failure reason beside the state (`bot.state === 'failed'`): the hub's own words.
         if (bot.state == "failed") {
             bot.lastError?.takeIf { it.isNotBlank() }?.let { reason ->
@@ -1197,6 +1455,20 @@ private fun LedgerIdentity(bot: BotSummary, compact: Boolean) {
 }
 
 @Composable
+private fun LedgerIdentity(bot: BotSummary, compact: Boolean) {
+    val tokens = MaterialTheme.hapiTokens
+    Text(
+        text = bot.name,
+        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = tokens.fg,
+        maxLines = if (compact) 1 else 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+    LedgerStatusCapsule(bot)
+}
+
+@Composable
 private fun LedgerTabs(
     activeTab: BotItemTab,
     needsCount: Int,
@@ -1204,25 +1476,49 @@ private fun LedgerTabs(
     doneCount: Int,
     onSelectTab: (BotItemTab) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
-        LedgerTabButton(
-            label = stringResource(R.string.bots_ledger_tab_needs_you), count = needsCount,
-            selected = activeTab == BotItemTab.NEEDS_YOU, badgeUrgent = needsCount > 0,
-            onClick = { onSelectTab(BotItemTab.NEEDS_YOU) },
-            modifier = Modifier.weight(1f).testTag("bot-tab-needs-you"),
-        )
-        LedgerTabButton(
-            label = stringResource(R.string.bots_ledger_tab_in_progress), count = progressCount,
-            selected = activeTab == BotItemTab.IN_PROGRESS, badgeUrgent = false,
-            onClick = { onSelectTab(BotItemTab.IN_PROGRESS) },
-            modifier = Modifier.weight(1f).testTag("bot-tab-in-progress"),
-        )
-        LedgerTabButton(
-            label = stringResource(R.string.bots_ledger_tab_done), count = doneCount,
-            selected = activeTab == BotItemTab.DONE, badgeUrgent = false,
-            onClick = { onSelectTab(BotItemTab.DONE) },
-            modifier = Modifier.weight(1f).testTag("bot-tab-done"),
-        )
+    val tokens = MaterialTheme.hapiTokens
+    val trackShape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(trackShape)
+                .background(BerryDesign.segmentedTrack(tokens), trackShape)
+                .border(0.5.dp, BerryDesign.whisperRim(tokens), trackShape)
+                .padding(4.dp)
+                .height(IntrinsicSize.Min)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LedgerTabButton(
+                label = stringResource(R.string.bots_ledger_tab_needs_you),
+                count = needsCount,
+                selected = activeTab == BotItemTab.NEEDS_YOU,
+                badgeUrgent = needsCount > 0,
+                onClick = { onSelectTab(BotItemTab.NEEDS_YOU) },
+                modifier = Modifier.weight(1f).testTag("bot-tab-needs-you"),
+            )
+            LedgerTabButton(
+                label = stringResource(R.string.bots_ledger_tab_in_progress),
+                count = progressCount,
+                selected = activeTab == BotItemTab.IN_PROGRESS,
+                badgeUrgent = false,
+                onClick = { onSelectTab(BotItemTab.IN_PROGRESS) },
+                modifier = Modifier.weight(1f).testTag("bot-tab-in-progress"),
+            )
+            LedgerTabButton(
+                label = stringResource(R.string.bots_ledger_tab_done),
+                count = doneCount,
+                selected = activeTab == BotItemTab.DONE,
+                badgeUrgent = false,
+                onClick = { onSelectTab(BotItemTab.DONE) },
+                modifier = Modifier.weight(1f).testTag("bot-tab-done"),
+            )
+        }
     }
 }
 
@@ -1237,41 +1533,86 @@ private fun LedgerTabButton(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val countDescription = pluralStringResource(R.plurals.bots_ledger_tab_count, count, count)
+    val pillShape = RoundedCornerShape(12.dp)
+    val countLabel = if (count > 99) "99+" else count.toString()
+
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 42.dp)
+            .then(
+                if (selected) {
+                    Modifier
+                        .shadow(
+                            elevation = 3.dp,
+                            shape = pillShape,
+                            clip = false,
+                            ambientColor = BerryDesign.shadowAmbient(tokens),
+                            spotColor = BerryDesign.shadowSpot(tokens),
+                        )
+                        .clip(pillShape)
+                        .background(tokens.dialogBg, pillShape)
+                        .border(0.5.dp, BerryDesign.whisperRim(tokens), pillShape)
+                } else {
+                    Modifier.clip(pillShape)
+                },
+            )
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .semantics { stateDescription = countDescription },
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 4.dp, vertical = 5.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                ),
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 color = if (selected) tokens.fg else MaterialTheme.hapi.hint,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Box(
                 modifier = Modifier
-                    .background(if (badgeUrgent) ledgerErrorBackground() else tokens.subtleBg, CircleShape)
-                    .padding(horizontal = 7.dp, vertical = 1.dp)
+                    .height(18.dp)
+                    .defaultMinSize(minWidth = 18.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            badgeUrgent -> BerryDesign.attentionBadgeFill(tokens)
+                            selected -> BerryDesign.badgeFill(tokens)
+                            else -> Color.Transparent
+                        },
+                        CircleShape,
+                    )
+                    .padding(horizontal = if (countLabel.length > 1) 5.dp else 4.dp)
                     .clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = count.toString(), style = MaterialTheme.typography.labelSmall,
-                    color = if (badgeUrgent) ledgerErrorColor() else MaterialTheme.hapi.hint,
+                    text = countLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    color = when {
+                        badgeUrgent -> Color.White
+                        selected -> tokens.fg.copy(alpha = 0.72f)
+                        else -> MaterialTheme.hapi.hint
+                    },
+                    maxLines = 1,
                 )
             }
-        }
-        if (selected) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.6f).height(3.dp).background(tokens.link, CircleShape))
         }
     }
 }
@@ -1279,26 +1620,42 @@ private fun LedgerTabButton(
 @Composable
 private fun LedgerInitialState(loading: Boolean, error: String?, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
-    Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    Surface(
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        if (loading) {
-            Icon(
-                imageVector = HapiIcons.Refresh,
-                contentDescription = null,
-                tint = tokens.link,
-                modifier = Modifier.size(22.dp),
-            )
-            Text(stringResource(R.string.app_loading), color = MaterialTheme.hapi.hint)
-        } else {
-            val label = stringResource(R.string.bots_ledger_load_failed)
-            LedgerErrorText(label, Modifier.testTag("bot-ledger-load-error"), textAlign = TextAlign.Center)
-            error?.takeIf { it.isNotBlank() && it != label }?.let {
-                Text(it, textAlign = TextAlign.Center, color = MaterialTheme.hapi.hint, style = MaterialTheme.typography.bodySmall)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        ) {
+            if (loading) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(BerryDesign.avatarFill(tokens))
+                        .border(0.5.dp, BerryDesign.whisperRim(tokens), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = HapiIcons.Refresh,
+                        contentDescription = null,
+                        tint = tokens.link,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(stringResource(R.string.app_loading), color = MaterialTheme.hapi.hint)
+            } else {
+                val label = stringResource(R.string.bots_ledger_load_failed)
+                LedgerErrorText(label, Modifier.testTag("bot-ledger-load-error"), textAlign = TextAlign.Center)
+                error?.takeIf { it.isNotBlank() && it != label }?.let {
+                    Text(it, textAlign = TextAlign.Center, color = MaterialTheme.hapi.hint, style = MaterialTheme.typography.bodySmall)
+                }
+                LedgerRetry(onRetry, Modifier.testTag("bot-ledger-retry"))
             }
-            LedgerRetry(onRetry, Modifier.testTag("bot-ledger-retry"))
         }
     }
 }
@@ -1374,7 +1731,12 @@ private fun LedgerNotice(
     onDismiss: (() -> Unit)? = null,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().background(ledgerErrorBackground(), RoundedCornerShape(10.dp)).padding(start = 12.dp, end = 4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(BerryDesign.ControlShape)
+            .background(ledgerErrorBackground(), BerryDesign.ControlShape)
+            .border(0.5.dp, ledgerErrorColor().copy(alpha = 0.24f), BerryDesign.ControlShape)
+            .padding(start = 12.dp, end = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1386,7 +1748,7 @@ private fun LedgerNotice(
         }
         if (onRetry != null) LedgerRetry(onRetry, retryTag?.let { Modifier.testTag(it) } ?: Modifier)
         if (onDismiss != null) {
-            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
                 Icon(HapiIcons.X, stringResource(R.string.button_dismiss), tint = ledgerErrorColor(), modifier = Modifier.size(18.dp))
             }
         }
@@ -1433,16 +1795,46 @@ private fun LedgerPurpose(
     onEdit: () -> Unit,
 ) {
     val tokens = MaterialTheme.hapiTokens
+    if (purpose.isEmpty() && !canEdit) return
+    Surface(
+        shape = BerryDesign.FloatingShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+            LedgerPurposeContent(
+                purpose = purpose,
+                expanded = expanded,
+                canEdit = canEdit,
+                onToggle = onToggle,
+                onEdit = onEdit,
+                inset = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LedgerPurposeContent(
+    purpose: String,
+    expanded: Boolean,
+    canEdit: Boolean,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    inset: Boolean,
+) {
+    val tokens = MaterialTheme.hapiTokens
     if (purpose.isEmpty()) {
         if (!canEdit) return
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(tokens.subtleBg)
+                .heightIn(min = 42.dp)
+                .clip(BerryDesign.ControlShape)
+                .background(if (inset) berryInsetSurface(tokens) else Color.Transparent, BerryDesign.ControlShape)
                 .clickable(role = Role.Button, onClick = onEdit)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = if (inset) 12.dp else 4.dp, vertical = 8.dp)
                 .testTag("bot-purpose-edit-button"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1451,7 +1843,7 @@ private fun LedgerPurpose(
                 imageVector = HapiIcons.Edit,
                 contentDescription = null,
                 tint = tokens.link,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
             Text(
                 text = stringResource(R.string.berry_bot_add_purpose),
@@ -1469,14 +1861,13 @@ private fun LedgerPurpose(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(tokens.subtleBg)
             .testTag("bot-purpose-card"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
+                .heightIn(min = 42.dp)
+                .clip(BerryDesign.ControlShape)
                 .then(
                     if (canToggle) {
                         Modifier
@@ -1486,11 +1877,11 @@ private fun LedgerPurpose(
                         Modifier
                     },
                 )
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = stringResource(R.string.bots_ledger_purpose),
                     style = MaterialTheme.typography.labelMedium,
@@ -1511,7 +1902,7 @@ private fun LedgerPurpose(
             if (canEdit) {
                 IconButton(
                     onClick = onEdit,
-                    modifier = Modifier.size(48.dp).testTag("bot-purpose-edit-button"),
+                    modifier = Modifier.size(44.dp).testTag("bot-purpose-edit-button"),
                 ) {
                     Icon(
                         imageVector = HapiIcons.Edit,
@@ -1522,9 +1913,7 @@ private fun LedgerPurpose(
                 }
             }
             if (canToggle) {
-                Box(Modifier.padding(end = 8.dp)) {
-                    LedgerChevron(expanded)
-                }
+                LedgerChevron(expanded)
             }
         }
         LedgerAnimatedVisibility(visible = expanded) {
@@ -1532,7 +1921,7 @@ private fun LedgerPurpose(
                 text = purpose,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.hapi.hint,
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             )
         }
     }
@@ -1648,7 +2037,7 @@ private fun LazyListScope.needsYouItems(
 private fun LedgerSectionHeading(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        modifier = modifier.semantics { heading() },
+        modifier = modifier.padding(horizontal = 4.dp).semantics { heading() },
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.hapi.hint,
@@ -1665,51 +2054,59 @@ private fun LedgerEmpty(
     onCta: (() -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Surface(
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(tokens.subtleBg),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.hapi.hint,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Text(
-            text = stringResource(title),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = tokens.fg,
-        )
-        Text(
-            text = stringResource(description),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.hapi.hint,
-        )
-        if (ctaLabel != null && onCta != null) {
-            HapiButton(
-                label = stringResource(ctaLabel),
-                onClick = onCta,
-                size = HapiButtonSize.Small,
-                variant = HapiButtonVariant.Filled,
+            Box(
                 modifier = Modifier
-                    .padding(top = 4.dp)
-                    .heightIn(min = 48.dp)
-                    .then(if (ctaTag != null) Modifier.testTag(ctaTag) else Modifier),
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(BerryDesign.avatarFill(tokens))
+                    .border(0.5.dp, BerryDesign.whisperRim(tokens), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.hapi.hint,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Text(
+                text = stringResource(title),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.fg,
             )
+            Text(
+                text = stringResource(description),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.hapi.hint,
+            )
+            if (ctaLabel != null && onCta != null) {
+                HapiButton(
+                    label = stringResource(ctaLabel),
+                    onClick = onCta,
+                    size = HapiButtonSize.Small,
+                    variant = HapiButtonVariant.Filled,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .heightIn(min = 44.dp)
+                        .then(if (ctaTag != null) Modifier.testTag(ctaTag) else Modifier),
+                )
+            }
         }
     }
 }
@@ -1720,19 +2117,34 @@ private fun RequestEntryCard(
     sessionLabel: String,
     onOpenSession: (String, ChatOpenTarget?) -> Unit,
 ) {
+    val tokens = MaterialTheme.hapiTokens
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = ledgerErrorBackground(),
-        border = BorderStroke(1.dp, ledgerErrorColor().copy(alpha = 0.25f)),
+        shape = BerryDesign.FloatingShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, ledgerErrorColor().copy(alpha = 0.30f)),
         modifier = Modifier.fillMaxWidth().testTag("bot-request-card"),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(BerryDesign.IconChipShape)
+                    .background(BerryDesign.iconChipFill(tokens, destructive = true)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = HapiIcons.ToolAlertTriangle,
+                    contentDescription = null,
+                    tint = ledgerErrorColor(),
+                    modifier = Modifier.size(17.dp),
+                )
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(sessionLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(sessionLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 entry.tool?.takeIf { it.isNotBlank() }?.let { tool ->
                     Text(tool, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.hapi.hint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -1748,7 +2160,7 @@ private fun RequestEntryCard(
                 enabled = entry.sessionId != null,
                 size = HapiButtonSize.Small,
                 variant = HapiButtonVariant.Outline,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier.heightIn(min = 44.dp),
             )
         }
     }
@@ -1776,15 +2188,15 @@ private fun QuestionCard(
     val snoozed = item?.let { ledgerItemIsSnoozed(it) } ?: false
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = tokens.secondaryBg,
-        border = BorderStroke(1.dp, tokens.border),
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
         modifier = Modifier.fillMaxWidth().testTag("bot-question-card"),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ItemMetadata(number = entry.number, status = item?.status ?: "needs_you", updatedAt = entry.updatedAt ?: 0L)
             entry.title?.takeIf { it.isNotBlank() }?.let { title ->
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = tokens.fg)
             }
             Text(text = ask.question, style = MaterialTheme.typography.bodyLarge, color = tokens.fg)
             if (detail.isNotBlank() || entry.workerSessionId != null) {
@@ -1801,20 +2213,36 @@ private fun QuestionCard(
                 }
             }
             LedgerAnimatedVisibility(visible = showBackground && detail.isNotBlank()) {
-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.hapi.hint)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(BerryDesign.ControlShape)
+                        .background(berryInsetSurface(tokens), BerryDesign.ControlShape)
+                        .border(0.5.dp, BerryDesign.whisperRim(tokens), BerryDesign.ControlShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.hapi.hint)
+                }
             }
             options.forEachIndexed { index, option ->
                 val recommended = ask.recommended == index
                 Surface(
                     onClick = { onComment(option.label) },
                     enabled = !busy,
-                    shape = RoundedCornerShape(8.dp),
-                    color = tokens.bg,
-                    border = BorderStroke(1.dp, if (recommended) tokens.link else tokens.border),
+                    shape = BerryDesign.ControlShape,
+                    color = if (recommended) {
+                        tokens.link.copy(alpha = if (tokens.isDark) 0.14f else 0.06f)
+                    } else {
+                        berryInsetSurface(tokens)
+                    },
+                    border = BorderStroke(
+                        if (recommended) 1.dp else 0.5.dp,
+                        if (recommended) tokens.link.copy(alpha = 0.65f) else BerryDesign.whisperRim(tokens),
+                    ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(option.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = tokens.fg)
                         if (recommended) {
                             Text(
                                 text = stringResource(R.string.bots_ledger_recommended),
@@ -1937,12 +2365,12 @@ private fun NewBotItemForm(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = tokens.secondaryBg,
-        border = BorderStroke(1.dp, tokens.border),
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
         modifier = Modifier.fillMaxWidth().testTag("bot-new-item-form"),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             LedgerSectionHeading(stringResource(R.string.bots_ledger_new_item))
             LedgerTextField(
                 value = title,
@@ -2024,16 +2452,16 @@ private fun BotItemCardView(
     val expandedLabel = ledgerExpandedLabel(expanded)
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = tokens.secondaryBg,
-        border = BorderStroke(1.dp, tokens.border),
+        shape = BerryDesign.CardShape,
+        color = tokens.dialogBg,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
         modifier = Modifier.fillMaxWidth().testTag("bot-item-card-${item.number}"),
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 52.dp)
                     .clickable(role = Role.Button) {
                         expanded = !expanded
                         // Web `useBotItemEvents` refetches a stale log when its card opens; the ledger keeps no
@@ -2042,11 +2470,11 @@ private fun BotItemCardView(
                     }
                     .semantics { stateDescription = expandedLabel }
                     .testTag("bot-item-expand-${item.number}")
-                    .padding(12.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ItemMetadata(number = item.number, status = item.status, updatedAt = item.updatedAt)
                     Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = tokens.fg)
                     val until = item.snoozedUntil
@@ -2062,8 +2490,12 @@ private fun BotItemCardView(
             }
             LedgerAnimatedVisibility(visible = expanded) {
                 Column {
-                    HorizontalDivider(color = tokens.divider)
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = BerryDesign.insetDivider(tokens),
+                    )
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (item.detail.isNotBlank()) {
                             Text(item.detail, style = MaterialTheme.typography.bodyMedium, color = tokens.fg)
                         }
@@ -2275,13 +2707,13 @@ private fun LedgerTextField(
                 capitalization = KeyboardCapitalization.Sentences,
                 imeAction = if (singleLine) ImeAction.Next else ImeAction.Default,
             ),
-            shape = RoundedCornerShape(8.dp),
+            shape = BerryDesign.ControlShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = tokens.link,
                 focusedLabelColor = tokens.link,
-                unfocusedBorderColor = tokens.border,
-                focusedContainerColor = tokens.bg,
-                unfocusedContainerColor = tokens.bg,
+                unfocusedBorderColor = tokens.border.copy(alpha = if (tokens.isDark) 0.65f else 0.55f),
+                focusedContainerColor = berryInsetSurface(tokens),
+                unfocusedContainerColor = berryInsetSurface(tokens),
             ),
             modifier = Modifier.fillMaxWidth().testTag("$tag-input"),
         )
@@ -2293,10 +2725,10 @@ private fun LedgerLink(label: String, onClick: () -> Unit) {
     val tokens = MaterialTheme.hapiTokens
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .heightIn(min = 48.dp)
+            .clip(BerryDesign.ControlShape)
+            .heightIn(min = 44.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = tokens.link, fontWeight = FontWeight.Medium)
@@ -2317,6 +2749,7 @@ private fun BotWorkersFooter(
     listState: LazyListState,
     sessionLabel: (String) -> String,
     onOpenSession: (String, ChatOpenTarget?) -> Unit,
+    inline: Boolean = false,
 ) {
     val tokens = MaterialTheme.hapiTokens
     val workersLabel = stringResource(R.string.bots_ledger_workers)
@@ -2328,53 +2761,92 @@ private fun BotWorkersFooter(
     }
     val expandedLabel = ledgerExpandedLabel(open)
 
-    // The fixed footer and space behind the gesture handle are one surface.
-    // Its divider separates the controls from the list, not from the system bar.
-    Column(Modifier.fillMaxWidth().background(tokens.bg)) {
-        HorizontalDivider(color = tokens.divider)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = onToggle)
-                .semantics { stateDescription = expandedLabel }
-                .testTag("bot-workers-footer")
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (inline) {
+                    Modifier
+                } else {
+                    Modifier
+                        .background(BerryDesign.groupedCanvas(tokens))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                },
+            ),
+    ) {
+        Surface(
+            shape = BerryDesign.FloatingShape,
+            color = tokens.dialogBg,
+            border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Icon(HapiIcons.ToolUsers, contentDescription = null, tint = MaterialTheme.hapi.hint, modifier = Modifier.size(18.dp))
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = tokens.fg,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            LedgerChevron(open)
-        }
-        LedgerAnimatedVisibility(visible = open) {
-            if (workers.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.bots_ledger_workers_empty),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.hapi.hint,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                )
-            } else {
-                LazyColumn(
+            Column(Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = listMaxHeight)
-                        .semantics { paneTitle = workersLabel }
-                        .testTag("bot-workers-list"),
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        .heightIn(min = 50.dp)
+                        .clickable(role = Role.Button, onClick = onToggle)
+                        .semantics { stateDescription = expandedLabel }
+                        .testTag("bot-workers-footer")
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(workers, key = { it.sessionId }) { worker ->
-                        LedgerWorkerRow(worker, sessionLabel(worker.sessionId)) { onOpenSession(worker.sessionId, null) }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(BerryDesign.IconChipShape)
+                            .background(BerryDesign.iconChipFill(tokens)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            HapiIcons.ToolUsers,
+                            contentDescription = null,
+                            tint = MaterialTheme.hapi.hint,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.fg,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LedgerChevron(open)
+                }
+                LedgerAnimatedVisibility(visible = open) {
+                    Column(Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            thickness = 0.5.dp,
+                            color = BerryDesign.insetDivider(tokens),
+                        )
+                        if (workers.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.bots_ledger_workers_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.hapi.hint,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = listMaxHeight)
+                                    .semantics { paneTitle = workersLabel }
+                                    .testTag("bot-workers-list"),
+                                state = listState,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                items(workers, key = { it.sessionId }) { worker ->
+                                    LedgerWorkerRow(worker, sessionLabel(worker.sessionId)) { onOpenSession(worker.sessionId, null) }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2394,17 +2866,27 @@ private fun LedgerWorkerRow(worker: BotWorker, sessionLabel: String, onOpenSessi
             BotWorkerActivity.STOPPED -> R.string.bots_ledger_worker_stopped
         },
     )
+    val activityDotColor = when (activity) {
+        BotWorkerActivity.BUSY -> tokens.badgeSuccessText
+        BotWorkerActivity.IDLE -> tokens.link
+        BotWorkerActivity.STOPPED -> MaterialTheme.hapi.hint
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(BerryDesign.ControlShape)
             .clickable(role = Role.Button, onClick = onOpenSession)
             .testTag("bot-worker-${worker.sessionId}")
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(activityDotColor, CircleShape),
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(sessionLabel, style = MaterialTheme.typography.bodyMedium, color = tokens.fg, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2430,7 +2912,11 @@ private fun LedgerWorkerRow(worker: BotWorker, sessionLabel: String, onOpenSessi
 private fun StatusPill(status: String) {
     val tokens = MaterialTheme.hapiTokens
     val (bg, fg, labelRes) = when (status) {
-        "working" -> Triple(tokens.subtleBg, tokens.link, R.string.bots_ledger_item_status_working)
+        "working" -> Triple(
+            tokens.link.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+            tokens.link,
+            R.string.bots_ledger_item_status_working,
+        )
         "waiting" -> Triple(tokens.badgeWarningBg, tokens.badgeWarningText, R.string.bots_ledger_item_status_waiting)
         "needs_you" -> Triple(
             ledgerErrorBackground(),
@@ -2438,20 +2924,20 @@ private fun StatusPill(status: String) {
             R.string.bots_ledger_item_status_needs_you,
         )
         "done" -> Triple(tokens.badgeSuccessBg, tokens.badgeSuccessText, R.string.bots_ledger_item_status_done)
-        "canceled" -> Triple(tokens.subtleBg, MaterialTheme.hapi.hint, R.string.bots_ledger_item_status_canceled)
-        else -> Triple(tokens.subtleBg, MaterialTheme.hapi.hint, R.string.bots_ledger_item_status_planned)
+        "canceled" -> Triple(BerryDesign.badgeFill(tokens), MaterialTheme.hapi.hint, R.string.bots_ledger_item_status_canceled)
+        else -> Triple(BerryDesign.badgeFill(tokens), MaterialTheme.hapi.hint, R.string.bots_ledger_item_status_planned)
     }
     Box(
         modifier = Modifier
             .clip(CircleShape)
             .background(bg)
-            .border(1.dp, tokens.border, CircleShape)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .border(0.5.dp, fg.copy(alpha = 0.22f), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 2.dp),
     ) {
         Text(
             text = stringResource(labelRes),
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             color = fg,
         )
     }
@@ -2488,7 +2974,7 @@ private fun BotEventLine(
         "bot" -> if (tokens.isDark) HapiPalette.emerald400 else HapiPalette.emerald600
         else -> tokens.hint
     }
-    val railColor = tokens.border
+    val railColor = BerryDesign.insetDivider(tokens)
 
     Row(
         modifier = Modifier
@@ -2566,9 +3052,10 @@ private fun BotEventLine(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(tokens.subtleBg)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .clip(BerryDesign.ControlShape)
+                        .background(berryInsetSurface(tokens), BerryDesign.ControlShape)
+                        .border(0.5.dp, BerryDesign.whisperRim(tokens), BerryDesign.ControlShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .testTag("bot-event-body-${event.id}"),
                 ) {
                     Text(

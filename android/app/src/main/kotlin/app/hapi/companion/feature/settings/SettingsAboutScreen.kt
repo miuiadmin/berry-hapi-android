@@ -9,10 +9,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -27,14 +31,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.BuildConfig
 import app.hapi.companion.CrashLogEntry
 import app.hapi.companion.CrashLogStore
@@ -45,6 +53,7 @@ import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.LocalHapiToasts
 import app.hapi.companion.ui.components.PrivacyPolicyLink
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.wire.SUPPORTED_PROTOCOL_VERSION
 import java.io.ByteArrayOutputStream
@@ -211,10 +220,11 @@ internal fun SettingsAboutContent(
 ) {
     SettingsPage(
         title = stringResource(R.string.settings_section_about),
-        description = stringResource(R.string.settings_category_about_summary),
+        description = null,
         onBack = onBack,
     ) {
-        SettingsSection(title = null) {
+        BerryAboutHero()
+        SettingsSection(title = stringResource(R.string.settings_section_about)) {
             SettingsWebsiteRow()
             SettingsDivider()
             SettingsRow(label = stringResource(R.string.settings_app_version), value = BuildConfig.VERSION_NAME)
@@ -241,12 +251,12 @@ internal fun SettingsAboutContent(
                 onClear = onClearCrashLog,
             )
         }
-        SettingsSection(title = null) {
+        SettingsSection(title = stringResource(R.string.settings_about_backup_title)) {
             SettingsRow(
                 label = stringResource(R.string.settings_about_backup_title),
                 description = stringResource(R.string.settings_about_backup_description),
             )
-            Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsFilledButton(stringResource(R.string.settings_about_backup_export), onExportBackup, Modifier.testTag("settings-backup-export"), enabled = !busy)
                 SettingsFilledButton(stringResource(R.string.settings_about_backup_import), onImportBackup, Modifier.testTag("settings-backup-import"), enabled = !busy)
             }
@@ -255,12 +265,85 @@ internal fun SettingsAboutContent(
                     text = stringResource(error),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp).testTag(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp).testTag(
                         if (error == R.string.settings_about_backup_export_error) "settings-backup-export-error" else "settings-backup-import-error",
                     ),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun BerryAboutHero() {
+    val tokens = MaterialTheme.hapiTokens
+    val badgeShape = RoundedCornerShape(22.dp)
+    val shortVersion = remember { "v${BuildConfig.VERSION_NAME.substringBefore('-')}" }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .shadow(
+                    elevation = 14.dp,
+                    shape = badgeShape,
+                    clip = false,
+                    ambientColor = BerryDesign.shadowAmbient(tokens),
+                    spotColor = BerryDesign.shadowSpot(tokens),
+                )
+                .clip(badgeShape)
+                .background(BerryDesign.elevatedSurface(tokens), badgeShape)
+                .border(0.5.dp, BerryDesign.whisperRim(tokens), badgeShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "B",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.fg,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Berry-HAPI",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.fg,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BerryDesign.badgeFill(tokens))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = shortVersion,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = tokens.fg.copy(alpha = 0.82f),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(R.string.settings_category_about_summary),
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.hint,
+        )
     }
 }
 
@@ -291,18 +374,18 @@ internal fun SettingsCrashLogSection(
         )
         if (expanded) {
             SettingsDivider()
-            val boxShape = RoundedCornerShape(8.dp)
+            val boxShape = BerryDesign.ControlShape
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
                     .heightIn(max = 260.dp)
                     .clip(boxShape)
                     .background(tokens.codeBg)
-                    .border(1.dp, tokens.border, boxShape)
+                    .border(0.5.dp, BerryDesign.whisperRim(tokens), boxShape)
                     .verticalScroll(rememberScrollState())
                     .horizontalScroll(rememberScrollState())
-                    .padding(10.dp)
+                    .padding(12.dp)
                     .testTag("settings-crash-stack"),
             ) {
                 SelectionContainer {
@@ -317,7 +400,7 @@ internal fun SettingsCrashLogSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SettingsSmallButton(

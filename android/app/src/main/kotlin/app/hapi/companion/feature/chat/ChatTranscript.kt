@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.chat
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,9 +55,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -74,6 +79,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,6 +88,8 @@ import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.drawFrostedGlassRim
 import app.hapi.companion.ui.components.rememberHapiHaptics
+import app.hapi.companion.ui.components.rememberReducedMotion
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.companion.R
@@ -603,6 +611,58 @@ internal fun ChatTranscript(
     // there is already a row under that key; never insert a second copy.
     val rowIDs = remember(rows) { rows.mapTo(HashSet()) { it.key } }
     val pending = waitingRow?.takeUnless { it.presentationKey == HISTORY_KEY || it.presentationKey in rowIDs }
+    // Telegram / WhatsApp-style outgoing bubble fly-out tracking: seed every
+    // existing outgoing message on first populated frame (and mark empty
+    // sessions ready once initial load settles) so opening history or paging
+    // upward never flies historical user bubbles out.
+    val seenOutgoingKeys = remember(state.sessionId) { mutableSetOf<String>() }
+    val animatedOutgoingKeys = remember(state.sessionId) { mutableSetOf<String>() }
+    val consumedOutgoingKeys = remember(state.sessionId) { mutableSetOf<String>() }
+    val seenTranscriptRowKeys = remember(state.sessionId) { mutableSetOf<String>() }
+    var seededInitialOutgoing by remember(state.sessionId) { mutableStateOf(false) }
+    if (!seededInitialOutgoing) {
+        if (rows.isNotEmpty() || pending != null) {
+            for (row in rows) {
+                (row.block as? UserTextBlock)?.let { seenOutgoingKeys.add(it.outgoingSendKey()) }
+                seenTranscriptRowKeys.add(row.key)
+            }
+            pending?.let { seenOutgoingKeys.add(it.outgoingSendKey()) }
+            seededInitialOutgoing = true
+        } else if (!state.isInitialLoading) {
+            seededInitialOutgoing = true
+        }
+    } else {
+        pending?.let { waiting ->
+            val sendKey = waiting.outgoingSendKey()
+            if (seenOutgoingKeys.add(sendKey)) {
+                animatedOutgoingKeys.add(sendKey)
+            }
+        }
+        val hasOverlapWithKnown = seenTranscriptRowKeys.isEmpty() || rows.any { it.key in seenTranscriptRowKeys }
+        val lastKnownIndex = if (seenTranscriptRowKeys.isEmpty()) {
+            -1
+        } else {
+            rows.indexOfLast { it.key in seenTranscriptRowKeys }
+        }
+        val canAnimateTailAppend = !state.hasMoreNewer && targetMessageId == null && hasOverlapWithKnown
+        val unseenTailUserKeys = mutableListOf<String>()
+        for (i in rows.indices) {
+            val row = rows[i]
+            val userBlock = row.block as? UserTextBlock ?: continue
+            val sendKey = userBlock.outgoingSendKey()
+            if (seenOutgoingKeys.add(sendKey)) {
+                if (canAnimateTailAppend && i > lastKnownIndex && !userBlock.isSystemNote()) {
+                    unseenTailUserKeys.add(sendKey)
+                }
+            }
+        }
+        if (unseenTailUserKeys.size == 1) {
+            animatedOutgoingKeys.add(unseenTailUserKeys[0])
+        }
+        for (row in rows) {
+            seenTranscriptRowKeys.add(row.key)
+        }
+    }
     val onTranscriptCardExpand = remember(state.sessionId, listState, readingState, targetMessageId, targetVersion) {
         {
             followsTail = false
@@ -1260,11 +1320,18 @@ internal fun ChatTranscript(
                                 )
                             }
                             if (userBlock != null && userPresentation != null) {
-                                UserTextBlockView(
-                                    userBlock,
-                                    userPresentation,
-                                    bubbleModifier = cardTarget?.modifier ?: Modifier,
-                                )
+                                val sendKey = userBlock.outgoingSendKey()
+                                OutgoingBubbleFlyIn(
+                                    animate = sendKey in animatedOutgoingKeys && sendKey !in consumedOutgoingKeys,
+                                    animationKey = sendKey,
+                                    onConsumed = { consumedOutgoingKeys.add(sendKey) },
+                                ) {
+                                    UserTextBlockView(
+                                        userBlock,
+                                        userPresentation,
+                                        bubbleModifier = cardTarget?.modifier ?: Modifier,
+                                    )
+                                }
                             } else {
                                 ChatBlockCard(
                                     block = row.block,
@@ -1373,12 +1440,19 @@ internal fun ChatTranscript(
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                                 // Same bubble and footer as a delivered prompt; while
                                 // translation is pending the bubble also says so.
-                                UserTextBlockView(
-                                    block = waiting.block,
-                                    modifier = Modifier.testTag("chat-waiting-row"),
-                                    translationEnabled = state.header.translateInput,
-                                    hasConversationBranch = state.header.hasConversationBranch,
-                                )
+                                val pendingSendKey = waiting.outgoingSendKey()
+                                OutgoingBubbleFlyIn(
+                                    animate = pendingSendKey in animatedOutgoingKeys && pendingSendKey !in consumedOutgoingKeys,
+                                    animationKey = pendingSendKey,
+                                    onConsumed = { consumedOutgoingKeys.add(pendingSendKey) },
+                                ) {
+                                    UserTextBlockView(
+                                        block = waiting.block,
+                                        modifier = Modifier.testTag("chat-waiting-row"),
+                                        translationEnabled = state.header.translateInput,
+                                        hasConversationBranch = state.header.hasConversationBranch,
+                                    )
+                                }
                                 MessageActionsRow(alignEnd = true, sendStatus = {
                                     WaitingMessageStatus(waiting, onOpenWaitingActions)
                                 })
@@ -1482,6 +1556,9 @@ internal fun JumpToLatestButton(
     val tokens = MaterialTheme.hapiTokens
     val haptics = rememberHapiHaptics()
     val hasCount = unseenCount > 0
+    val showCountFace = hasCount && !jumping
+    val containerColor = if (showCountFace) BerryDesign.attentionBadgeFill(tokens) else tokens.dialogBg
+    val contentColor = if (showCountFace) Color.White else tokens.fg
     val label = if (hasCount) {
         // Web: `${t('misc.newMessage')} — ${t('misc.scrollToBottom')}`.
         "${pluralStringResource(R.plurals.chat_new_messages, unseenCount, unseenCount)} — ${
@@ -1492,21 +1569,33 @@ internal fun JumpToLatestButton(
     }
     Surface(
         shape = CircleShape,
-        // Web: the count form is `bg-[var(--app-button)]` with its own border
-        // and text; the plain form is the secondary surface with a hairline.
-        color = if (hasCount) tokens.button else tokens.dialogBg,
-        contentColor = if (hasCount) tokens.buttonText else tokens.fg,
-        border = BorderStroke(1.dp, if (hasCount) tokens.button else tokens.border),
-        shadowElevation = 6.dp,
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
             .size(40.dp)
-            .drawWithCache {
-                drawFrostedGlassRim(
-                    cornerRadius = 20.dp,
-                    isDark = tokens.isDark,
-                )
-            }
+            .shadow(
+                elevation = 8.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = BerryDesign.shadowAmbient(tokens),
+                spotColor = BerryDesign.shadowSpot(tokens),
+            )
+            .then(
+                if (!showCountFace) {
+                    Modifier.drawWithCache {
+                        drawFrostedGlassRim(
+                            cornerRadius = 20.dp,
+                            isDark = tokens.isDark,
+                            strokeWidth = 0.5.dp,
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clip(CircleShape)
             .clickable(
                 enabled = !jumping,
@@ -1522,34 +1611,90 @@ internal fun JumpToLatestButton(
             }
             .testTag("chat-latest"),
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
             if (jumping) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = tokens.fg,
+                    color = contentColor,
                 )
             } else if (hasCount) {
-                // `text-[10px] font-semibold leading-none tabular-nums`, the 99+ cap included.
                 Text(
                     text = if (unseenCount > UNSEEN_COUNT_CAP) "${UNSEEN_COUNT_CAP}+" else unseenCount.toString(),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 10.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum",
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
                     ),
-                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.testTag("chat-latest-unseen"),
                 )
             } else {
                 Icon(
                     imageVector = HapiIcons.ChevronDown,
                     contentDescription = null,
-                    tint = tokens.fg,
+                    tint = contentColor,
                     modifier = Modifier.size(20.dp).offset(y = 0.5.dp),
                 )
             }
         }
+    }
+}
+
+private fun UserTextBlock.outgoingSendKey(): String =
+    localId?.takeIf { it.isNotBlank() } ?: id
+
+private fun ThreadWaitingRow.outgoingSendKey(): String =
+    block.localId?.takeIf { it.isNotBlank() }
+        ?: row.localId?.takeIf { it.isNotBlank() }
+        ?: presentationKey
+
+/**
+ * Telegram / WhatsApp-style outgoing bubble fly-out from the bottom-right composer send port.
+ * Zero-cost passthrough when [animate] is false or reduced motion is active.
+ */
+@Composable
+private fun OutgoingBubbleFlyIn(
+    animate: Boolean,
+    animationKey: String,
+    onConsumed: () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    val reducedMotion = rememberReducedMotion()
+    val shouldAnimate = remember(animationKey, reducedMotion) { animate && !reducedMotion }
+    if (!shouldAnimate) {
+        content()
+        return
+    }
+    SideEffect { onConsumed() }
+    val progress = remember(animationKey) { Animatable(0f) }
+    LaunchedEffect(animationKey) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = BerryDesign.sendBubbleSpring(),
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val p = progress.value
+                transformOrigin = TransformOrigin(1f, 1f)
+                translationY = (1f - p) * 48.dp.toPx()
+                translationX = (1f - p) * 12.dp.toPx()
+                scaleX = 0.84f + 0.16f * p
+                scaleY = 0.80f + 0.20f * p
+                alpha = (p * 2.2f).coerceIn(0.25f, 1f)
+            },
+    ) {
+        content()
     }
 }
 
