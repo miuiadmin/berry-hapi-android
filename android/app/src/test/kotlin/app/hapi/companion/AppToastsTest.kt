@@ -13,7 +13,14 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.LocalHapiToasts
@@ -22,6 +29,10 @@ import app.hapi.companion.feature.sessions.SessionActionFailure
 import app.hapi.companion.feature.sessions.SessionActionFailures
 import app.hapi.companion.ui.components.Text
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.protocol.wire.SyncEvent
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,6 +79,90 @@ class AppToastsTest {
         compose.onNodeWithText("HTTP 500").assertIsDisplayed()
         // The page is still there, under the strip.
         compose.onNodeWithText("The list").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ready in the visible chat is suppressed but actionable prompts remain without navigating again`() {
+        val events = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 8)
+        val nav = mountHubToasts(events)
+        compose.runOnIdle { nav.navigateHubChat("https://hub.example", "s1") }
+        val current = compose.runOnIdle { nav.currentBackStackEntry }
+
+        emit(events, "Ready for input", "s1", "Codex is waiting in Alpha")
+        compose.onNodeWithTag("toast").assertDoesNotExist()
+        emit(events, "Permission Request", "s1", "Bash: test")
+        compose.onNodeWithTag("toast").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(current, nav.currentBackStackEntry) }
+        compose.onNodeWithTag("toast").assertDoesNotExist()
+    }
+
+    @Test
+    fun `dismissing never navigates and opening another chat binds it to the Hub`() {
+        val events = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 8)
+        val nav = mountHubToasts(events)
+        // A chat with the same ID on another Hub is not the notification's current chat.
+        compose.runOnIdle { nav.navigateHubChat("https://other.example", "s1") }
+        val original = compose.runOnIdle { nav.currentBackStackEntry }
+        emit(events, "Ready for input", "s1", "Codex is waiting in Alpha")
+        compose.onNodeWithTag("toast").performTouchInput {
+            val start = bottomCenter - Offset(0f, 2.dp.toPx())
+            swipe(start, start - Offset(0f, 65.dp.toPx()))
+        }
+        compose.runOnIdle { assertEquals(original, nav.currentBackStackEntry) }
+        compose.onNodeWithTag("toast").assertDoesNotExist()
+
+        emit(events, "Codex needs your input", "s1", "Choose a version")
+        compose.onNodeWithTag("toast").performClick()
+        compose.runOnIdle {
+            val entry = checkNotNull(nav.currentBackStackEntry)
+            assertEquals(Routes.CHAT, entry.destination.route)
+            assertEquals("s1", entry.arguments?.getString("sessionId"))
+            assertTrue(entry.isChatFromHub("https://hub.example"))
+            assertEquals(original, nav.previousBackStackEntry)
+        }
+    }
+
+    @Test
+    fun `a queue drops ready when its chat becomes visible before the card`() {
+        val events = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 8)
+        val nav = mountHubToasts(events)
+        emit(events, "Task completed", "s-other", "Done")
+        emit(events, "Ready for input", "s1", "Codex is waiting in Alpha")
+        compose.runOnIdle { nav.navigateHubChat("https://hub.example", "s1") }
+        compose.onNodeWithTag("toast").performTouchInput {
+            val start = bottomCenter - Offset(0f, 2.dp.toPx())
+            swipe(start, start - Offset(0f, 65.dp.toPx()))
+        }
+        compose.onNodeWithTag("toast").assertDoesNotExist()
+    }
+
+    private fun mountHubToasts(events: MutableSharedFlow<SyncEvent.Toast>): NavHostController {
+        lateinit var navController: NavHostController
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                val nav = rememberNavController()
+                navController = nav
+                AppToasts(nav, hubGraph = null) {
+                    CollectHubToasts(nav, "https://hub.example", events, LocalHapiToasts.current)
+                    NavHost(nav, startDestination = Routes.HOME) {
+                        composable(Routes.HOME) { Text("Home") }
+                        composable(Routes.CHAT, arguments = chatNavArguments) { entry ->
+                            Text("Chat ${entry.arguments?.getString("sessionId")}")
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.waitUntil { events.subscriptionCount.value == 1 }
+        return navController
+    }
+
+    private fun emit(events: MutableSharedFlow<SyncEvent.Toast>, title: String, sessionId: String, body: String) {
+        compose.runOnIdle {
+            assertTrue(events.tryEmit(SyncEvent.Toast(data = SyncEvent.Toast.Data(title, body, sessionId, ""))))
+        }
+        compose.waitForIdle()
     }
 
     /** Web `SessionActionErrorDialog`: mounted once at the app's root, over whatever page reported the failure. */

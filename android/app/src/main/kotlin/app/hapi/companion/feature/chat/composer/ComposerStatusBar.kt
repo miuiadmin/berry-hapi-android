@@ -1,6 +1,5 @@
 package app.hapi.companion.feature.chat.composer
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.AlignmentLine
@@ -66,7 +64,6 @@ import app.hapi.companion.feature.chat.ContextUsage
 import app.hapi.companion.feature.chat.ContextUsageDetails
 import app.hapi.companion.feature.chat.ContextUsageIndicator
 import app.hapi.companion.feature.chat.ContextUsageWarning
-import app.hapi.companion.ui.components.rememberPulseAlpha
 import app.hapi.companion.ui.theme.HapiPalette
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.companion.ui.theme.hapiTokens
@@ -280,13 +277,6 @@ internal fun statusWord(connected: Boolean, status: ComposerStatus): StatusWord 
     else -> StatusWord.ONLINE
 }
 
-/** Only the dot fades while the session is busy (web `animate-pulse`, on the dot span alone). */
-internal val StatusWord.pulses: Boolean
-    get() = when (this) {
-        StatusWord.RESTORING, StatusWord.PENDING, StatusWord.THINKING, StatusWord.BACKGROUND_TASKS -> true
-        StatusWord.OFFLINE, StatusWord.ONLINE -> false
-    }
-
 /**
  * The reasoning-effort label on the right of the line, or null where the web
  * shows none. [effort] is the session's effort value for its flavor — the
@@ -373,38 +363,14 @@ internal fun permissionModeColor(tone: PermissionModeTone, hint: Color): Color =
     PermissionModeTone.Danger -> StatusColors.Red500
 }
 
-/** Web `VIBING_MESSAGES`: one is picked at random for as long as the session thinks. */
-private val VIBING_MESSAGES = listOf(
-    "Accomplishing", "Actioning", "Actualizing", "Baking", "Booping", "Brewing",
-    "Calculating", "Cerebrating", "Channelling", "Churning", "Clauding", "Coalescing",
-    "Cogitating", "Computing", "Combobulating", "Concocting", "Conjuring", "Considering",
-    "Contemplating", "Cooking", "Crafting", "Creating", "Crunching", "Deciphering",
-    "Deliberating", "Determining", "Discombobulating", "Divining", "Doing", "Effecting",
-    "Elucidating", "Enchanting", "Envisioning", "Finagling", "Flibbertigibbeting",
-    "Forging", "Forming", "Frolicking", "Generating", "Germinating", "Hatching",
-    "Herding", "Honking", "Ideating", "Imagining", "Incubating", "Inferring",
-    "Manifesting", "Marinating", "Meandering", "Moseying", "Mulling", "Mustering",
-    "Musing", "Noodling", "Percolating", "Perusing", "Philosophising", "Pontificating",
-    "Pondering", "Processing", "Puttering", "Puzzling", "Reticulating", "Ruminating",
-    "Scheming", "Schlepping", "Shimmying", "Simmering", "Smooshing", "Spelunking",
-    "Spinning", "Stewing", "Sussing", "Synthesizing", "Thinking", "Tinkering",
-    "Transmuting", "Unfurling", "Unravelling", "Vibing", "Wandering", "Whirring",
-    "Wibbling", "Wizarding", "Working", "Wrangling",
-)
-
-// The measured web line (412px viewport): `px-2 pb-1`, 8px between the groups
-// and between the settings, 6px from the dot to its word and from the meter
-// to its figure, an 8px dot, a 40x4 meter, and `relative top-px` on the
-// connection.
+// Composer control spacing (not the title light, which is outside this layout).
 private val StatusPadding = 8.dp
 private val StatusBottom = 4.dp
 private val GroupGap = 8.dp
 private val TightGap = 6.dp
-private val DotSize = 8.dp
 private val MeterWidth = 40.dp
 private val MeterHeight = 4.dp
 private val LineHeight = 16.dp
-private val ConnectionShift = 1.dp
 
 /** The requests popover's width (web `w-[calc(100vw-1.5rem)] sm:min-w-[14rem] sm:max-w-[28rem]` on a phone). */
 private val PendingPopoverWidth = 288.dp
@@ -414,12 +380,9 @@ private val PopoverMargin = 8.dp
 private val PopoverGap = 6.dp
 private val PopoverShadowInset = 16.dp
 
-private val PulseEasing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)
-
 /**
- * The line above the card: the web's `StatusBar` on a phone. A dot and a word
- * on the left, the context meter beside them, the session's settings on the
- * right, all hung from one text baseline.
+ * The line above the composer keeps actionable requests, usage and settings.
+ * The title owns the session light: routine states do not duplicate it here.
  */
 @Composable
 internal fun ComposerStatusBar(
@@ -437,9 +400,6 @@ internal fun ComposerStatusBar(
     val wordColor = StatusColors.of(word, tokens.badgeWarningText)
     val contextDetails = stringResource(R.string.chat_context_details)
     val wordText = when (word) {
-        StatusWord.RESTORING -> stringResource(R.string.chat_status_restoring)
-        StatusWord.OFFLINE -> stringResource(R.string.chat_status_offline)
-        StatusWord.ONLINE -> stringResource(R.string.chat_status_online)
         StatusWord.PENDING -> when {
             status.pendingRequests > 1 ->
                 stringResource(R.string.chat_status_pending_requests, status.pendingRequests)
@@ -447,29 +407,9 @@ internal fun ComposerStatusBar(
                 stringResource(R.string.chat_status_awaiting_answer)
             else -> stringResource(R.string.chat_status_approval_required)
         }
-        StatusWord.THINKING ->
-            remember(status.thinking) { VIBING_MESSAGES.random().lowercase(Locale.ROOT) + "…" }
         StatusWord.BACKGROUND_TASKS ->
             pluralStringResource(R.plurals.chat_status_background_tasks, status.backgroundTasks, status.backgroundTasks)
-    }
-    val dotAlpha = if (word.pulses) {
-        // Tailwind's `animate-pulse`: 1 to 0.5 and back over two seconds — a
-        // steady dot when the device asks for reduced motion (P6f).
-        rememberPulseAlpha(label = "status-pulse", easing = PulseEasing)
-    } else {
-        1f
-    }
-    val thinkingHalo = if (word == StatusWord.THINKING) {
-        // Soft dual-layer breathing halo while thinking (no rotation; frozen under reduced motion).
-        rememberPulseAlpha(
-            label = "status-thinking-halo",
-            from = 0.25f,
-            to = 0.90f,
-            periodMillis = 1_600,
-            easing = PulseEasing,
-        )
-    } else {
-        0f
+        else -> null
     }
     val textStyle = MaterialTheme.typography.bodySmall
     val context = status.contextUsage
@@ -480,10 +420,8 @@ internal fun ComposerStatusBar(
     val quotaNow = if (hasQuota) rememberQuotaNow() else null
 
     // The word's own tap: the one request it names, or the list of them (web
-    // `onPendingRequestClick`; the button wraps the dot and the word there, so
-    // both take it here too). Nothing at all without the callback or without
-    // the requests themselves.
-    val pendingTap: (() -> Unit)? = if (status.pendingClick != null && status.pendingTargets.isNotEmpty()) {
+    // `onPendingRequestClick`). The title light is informational only.
+    val pendingTap: (() -> Unit)? = if (word == StatusWord.PENDING && status.pendingClick != null && status.pendingTargets.isNotEmpty()) {
         { status.pendingClick.invoke(status.pendingTargets.first().id) }
     } else {
         null
@@ -497,47 +435,21 @@ internal fun ComposerStatusBar(
                 .testTag("chat-composer-status")
                 .padding(start = StatusPadding, end = StatusPadding, bottom = StatusBottom),
             content = {
-                Box(
-                    Modifier
-                        .size(DotSize)
-                        .then(
-                            if (word == StatusWord.THINKING) {
-                                Modifier.drawBehind {
-                                    val baseRadius = size.minDimension / 2f
-                                    // Outer ambient halo layer
-                                    drawCircle(
-                                        color = wordColor.copy(alpha = 0.14f * thinkingHalo),
-                                        radius = baseRadius * (1.55f + 0.55f * thinkingHalo),
-                                        center = center,
-                                    )
-                                    // Inner warm glow layer
-                                    drawCircle(
-                                        color = wordColor.copy(alpha = 0.28f * thinkingHalo),
-                                        radius = baseRadius * (1.20f + 0.25f * thinkingHalo),
-                                        center = center,
-                                    )
-                                }
-                            } else {
-                                Modifier
+                if (wordText != null) {
+                    Text(
+                        wordText,
+                        style = textStyle,
+                        color = wordColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        modifier = Modifier.testTag("chat-composer-status-word").then(
+                            if (pendingTap == null) Modifier else Modifier.clickable {
+                                if (status.pendingTargets.size == 1) pendingTap.invoke() else pendingMenuOpen = true
                             },
-                        )
-                        .alpha(dotAlpha)
-                        .background(wordColor, CircleShape)
-                        .clickable(enabled = pendingTap != null) {
-                            if (status.pendingTargets.size == 1) pendingTap?.invoke() else pendingMenuOpen = true
-                        },
-                )
-                Text(
-                    wordText,
-                    style = textStyle,
-                    color = wordColor,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.clickable(enabled = pendingTap != null) {
-                        // One request: straight to it. More: the list, oldest first.
-                        if (status.pendingTargets.size == 1) pendingTap?.invoke() else pendingMenuOpen = true
-                    },
-                )
+                        ),
+                    )
+                }
                 if (context != null) {
                     val contextColor = contextMeterColor(context.warning, hint)
                     val contextText = if (context.budget != null) {
@@ -637,58 +549,38 @@ internal fun ComposerStatusBar(
             val width = constraints.maxWidth
             val gap = GroupGap.roundToPx()
             val tight = TightGap.roundToPx()
-            val dotM = measurables[0]
-            val wordM = measurables[1]
-            val rest = measurables.drop(2)
-            val contextM = if (hasContext) rest[0] else null
-            val quotaM = if (hasQuota) rest[if (hasContext) 1 else 0] else null
-            val rightM = rest.last()
-            // `shrink-0`: the settings and the connection keep their width; the
-            // context figure (`min-w-0 truncate`) gives up whatever is left.
-            val right = rightM.measure(Constraints(maxWidth = width))
-            val dot = dotM.measure(Constraints())
-            val word = wordM.measure(Constraints(maxWidth = (width - right.width - gap).coerceAtLeast(0)))
-            val lead = dot.width + tight + word.width
-            val context = contextM?.measure(
-                Constraints(maxWidth = (width - right.width - gap - lead - gap).coerceAtLeast(0)),
+            var itemIndex = 0
+            val wordM = if (wordText != null) measurables[itemIndex++] else null
+            val contextM = if (hasContext) measurables[itemIndex++] else null
+            val quotaM = if (hasQuota) measurables[itemIndex++] else null
+            val right = measurables.last().measure(Constraints(maxWidth = width))
+            val leftWidth = (width - right.width - if (right.width == 0) 0 else gap).coerceAtLeast(0)
+            val word = wordM?.measure(Constraints(maxWidth = leftWidth))
+            val contextX = if (word != null) (word.width + gap).coerceAtMost(leftWidth) else 0
+            val context = contextM?.measure(Constraints(maxWidth = leftWidth - contextX))
+            val quotaX = when {
+                context != null -> (contextX + context.width + tight).coerceAtMost(leftWidth)
+                word != null -> (word.width + tight).coerceAtMost(leftWidth)
+                else -> 0
+            }
+            val quota = quotaM?.measure(Constraints(maxWidth = leftWidth - quotaX))
+            val baseline = maxOf(word?.firstBaseline() ?: 0, right.firstBaseline())
+            val baselineHeight = maxOf(
+                (word?.let { it.height - it.firstBaseline() } ?: 0) + baseline,
+                right.height - right.firstBaseline() + baseline,
             )
-            // One baseline runs under the word and the settings. The meter's
-            // bottom edge sits on it too: the web's button has no line of its own
-            // to align by, so the browser takes its first box, the meter.
-            val baseline = word.firstBaseline()
-            val rightTop = baseline - right.firstBaseline()
-            val meter = MeterHeight.roundToPx()
-            var contextTop = 0
-            val contextBottom = context?.let {
-                contextTop = baseline - (it.height + meter) / 2
-                contextTop + it.height
-            } ?: 0
-            val shift = ConnectionShift.roundToPx()
-            // The quota chip comes 6 after the context figure, or after the word when there is none (`gap-1.5` in the
-            // web's left group), and gives up its width first when the row is narrow (`shrink-[1000]`): what is
-            // left before the settings is what it gets. It hangs from the middle of the line the context figure does.
-            val quotaX = (if (context != null) lead + gap + context.width else lead) + tight
-            val quota = quotaM?.measure(Constraints(maxWidth = (width - right.width - gap - quotaX).coerceAtLeast(0)))
-            val center = if (context != null) contextTop + context.height / 2 else shift + word.height / 2
-            val quotaTop = center - (quota?.height ?: 0) / 2
-            val height = maxOf(word.height, contextBottom, quotaTop + (quota?.height ?: 0), rightTop + right.height)
-            // `justify-between`, or — when even a width-less figure leaves no
-            // room — the two groups 8px apart, running off the end as on the web.
-            val settingsX = maxOf(
-                width - right.width,
-                if (quota != null) quotaX + quota.width + gap else lead + gap + (context?.width ?: 0) + if (context != null) gap else 0,
-            )
-            layout(width, height, mapOf(FirstBaseline to baseline + shift)) {
-                dot.placeRelative(0, shift + (word.height - dot.height) / 2)
-                word.placeRelative(dot.width + tight, shift)
-                context?.placeRelative(lead + gap, contextTop)
-                quota?.placeRelative(quotaX, quotaTop)
-                right.placeRelative(settingsX, rightTop)
+            val height = maxOf(baselineHeight, context?.height ?: 0, quota?.height ?: 0)
+            val baselineOffset = (height - baselineHeight) / 2
+            layout(width, height, mapOf(FirstBaseline to baseline + baselineOffset)) {
+                word?.let { it.placeRelative(0, baseline + baselineOffset - it.firstBaseline()) }
+                context?.placeRelative(contextX, (height - context.height) / 2)
+                quota?.placeRelative(quotaX, (height - quota.height) / 2)
+                right.placeRelative(width - right.width, baseline + baselineOffset - right.firstBaseline())
             }
         }
             // The requests under the word, over the line and its left edge at the
             // line's (web: a popover on the trigger, `side="top" align="start"`).
-            if (pendingMenuOpen && status.pendingClick != null) {
+            if (pendingMenuOpen && pendingTap != null && status.pendingClick != null) {
                 PendingRequestsPopover(
                     targets = status.pendingTargets,
                     onDismiss = { pendingMenuOpen = false },

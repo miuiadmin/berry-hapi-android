@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.ui.components.HapiToastHost
+import app.hapi.companion.ui.components.HapiToastGlyph
 import app.hapi.companion.ui.components.HapiToastHostState
 import app.hapi.companion.ui.components.HapiToastTimer
 import app.hapi.companion.ui.components.HapiToastWords
@@ -26,36 +27,30 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/**
- * The web's toasts over the top of a conversation (`ToastContainer.tsx`,
- * `components/ui/Toast.tsx`), against references `toast-<what>` shot on a
- * phone 412 wide with `webref/toast-shoot.cjs`: one toast, two stacked, and
- * one that says why under its title. A plain page under it; the words are the
- * web's, in English as on the references. What is asserted of them is in
- * `HapiToastTest`.
- */
+/** Light/dark specimens for openable, display-only, and queued notifications. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
 class HapiToastSpecimenTest {
     @get:Rule val compose = createComposeRule()
 
-    private val one = "Cancelled"
+    private val one = "Session ready"
+    private val preview = "Claude Code is waiting in Android conversation."
     private val failed = "Could not cancel — the message is still there"
 
     @Test fun oneLight() = capture("toast-one", SpecimenTheme.Light) { state ->
-        state.show(HapiToastWords(title = one))
+        state.show(HapiToastWords(title = one, body = preview, onOpen = {}, glyph = HapiToastGlyph.Message))
     }
     @Test fun oneDark() = capture("toast-one", SpecimenTheme.Dark) { state ->
-        state.show(HapiToastWords(title = one))
+        state.show(HapiToastWords(title = one, body = preview, onOpen = {}, glyph = HapiToastGlyph.Message))
     }
     @Test fun twoLight() = capture("toast-two", SpecimenTheme.Light) { state ->
-        state.show(HapiToastWords(title = one))
-        state.show(HapiToastWords(title = one))
+        state.show(HapiToastWords(title = one, body = preview, onOpen = {}, glyph = HapiToastGlyph.Message))
+        state.show(HapiToastWords(title = "Task completed"))
     }
     @Test fun twoDark() = capture("toast-two", SpecimenTheme.Dark) { state ->
-        state.show(HapiToastWords(title = one))
-        state.show(HapiToastWords(title = one))
+        state.show(HapiToastWords(title = one, body = preview, onOpen = {}, glyph = HapiToastGlyph.Message))
+        state.show(HapiToastWords(title = "Task completed"))
     }
     @Test fun failedLight() = capture("toast-failed", SpecimenTheme.Light) { state ->
         state.show(HapiToastWords(title = failed, body = "Failed to fetch"))

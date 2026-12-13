@@ -122,7 +122,7 @@ android {
         // Berry version = <our semver>-<upstream release it tracks>. Preview
         // builds pass berryVersionName; both set at once must agree.
         versionName = providers.gradleProperty("berryVersionName")
-            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.13-v29.270-stack"))
+            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.15-v29.270-stack"))
             .get()
         val hapiVersionName = providers.gradleProperty("hapiVersionName").orNull
         val berryVersionName = providers.gradleProperty("berryVersionName").orNull

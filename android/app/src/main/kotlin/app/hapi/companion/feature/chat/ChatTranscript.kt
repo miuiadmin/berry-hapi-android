@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -56,10 +57,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,17 +80,21 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.components.HapiIcons
-import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.components.drawFrostedGlassRim
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.blocks.UserTextBlockView
@@ -124,6 +132,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
 private const val HISTORY_KEY = "chat-history-control"
+private const val TAIL_SYNC_NOTICE_DELAY_MS = 1_000L
 
 /** Where a search jump's word lands in the window: a third down from the top (web `scrollIntoView`). */
 private const val SEARCH_WORD_ANCHOR_FRACTION = 0.32f
@@ -421,6 +430,7 @@ internal fun ChatTranscript(
      */
     onLoadNewer: (preserveMessageId: String?) -> Unit = {},
     foreground: Boolean = true,
+    higherPriorityNotice: Boolean = false,
     onTailDisplayed: (Long?, SessionReadState?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
@@ -448,7 +458,7 @@ internal fun ChatTranscript(
      * tail keeps the row they were on where it is when it does — the change is
      * taken out of the scroll, never out of the thread's own padding.
      */
-    headerHeightPx: Int = 0,
+    headerHeightPx: () -> Int = { 0 },
     /** Includes the unresolved/raw-ID phase, before there is a row to center. */
     locatingMessage: Boolean = targetMessageId != null && targetScrollPending,
     onFirstContentDraw: () -> Unit = {},
@@ -547,6 +557,7 @@ internal fun ChatTranscript(
     var correctingTarget by remember(state.sessionId) { mutableStateOf(false) }
     var renderedHistoryVersion by remember(state.sessionId) { mutableLongStateOf(-1) }
     var renderedMessagesVersion by remember(state.sessionId) { mutableLongStateOf(-1) }
+    var renderedTailStatusVisible by remember(state.sessionId) { mutableStateOf(false) }
     val currentRows by rememberUpdatedState(rows)
     val currentWindowKeys by rememberUpdatedState(windowKeys)
     // If a delivered version reaches composition before the waiting projection,
@@ -624,6 +635,23 @@ internal fun ChatTranscript(
     val pullPhaseNow by rememberUpdatedState(pullPhase)
     // A reader inside a card takes the thread off the tail while it moves.
     val innerScrollGuard = remember(state.sessionId) { InnerScrollGuard() }
+    // Local errors, connection notices and the active reader all take precedence.
+    // The timer belongs to a continuously eligible sync, not to scroll frames or
+    // incoming message updates. Losing eligibility hides and cancels immediately.
+    val tailStatusEligible = state.isSyncingTail && rows.isNotEmpty() &&
+        !state.isInitialLoading && !state.loadFailed && !state.loadRetrying && !state.tailLoadFailed &&
+        state.warning == null && state.pageLoadError == null && !higherPriorityNotice &&
+        !state.isLoadingOlder && !paging.phase.isHistoryPageBusy &&
+        followsTail && foreground && targetMessageId == null && !state.hasMoreNewer &&
+        !state.requiresLatestReset && !jumpingLatest && !isDragged && !innerScrollGuard.paused &&
+        pullPhase == PullToLoadPhase.IDLE
+    var showTailStatus by remember(state.sessionId, tailStatusEligible) { mutableStateOf(false) }
+    LaunchedEffect(state.sessionId, tailStatusEligible) {
+        if (tailStatusEligible) {
+            delay(TAIL_SYNC_NOTICE_DELAY_MS)
+            showTailStatus = true
+        }
+    }
     val canPullLoadNow = rememberUpdatedState(state.hasMore && !state.isLoadingOlder && !state.isSyncingTail)
     val requestOlderPage = rememberUpdatedState(onRetryHistory)
     // One connection for both: the pull is an over-scroll of the top the list
@@ -834,6 +862,7 @@ internal fun ChatTranscript(
                     canScrollForward = listState.canScrollForward,
                     messagesVersion = currentState.messagesVersion,
                     jumpToken = currentJumpToken,
+                    tailStatusVisible = renderedTailStatusVisible,
                 )
             }
         }.collectLatest { tail ->
@@ -929,15 +958,17 @@ internal fun ChatTranscript(
         }
         locateScroll { listState.scrollBy(changed.scrollBy) }
     }
-    // A header that grew (a wide metadata row wrapping) moves the viewport's
-    // top; a reader who is not at the tail keeps the row they were on, so the
-    // change is taken out of the scroll. The thread's own padding is untouched
-    // either way (P6s).
-    var measuredHeaderHeight by remember(state.sessionId) { mutableIntStateOf(headerHeightPx) }
-    LaunchedEffect(headerHeightPx) {
-        val delta = headerGrowthCompensation(measuredHeaderHeight, headerHeightPx, followsTail)
-        measuredHeaderHeight = headerHeightPx
-        if (delta != 0f) listState.scrollBy(-delta)
+    // Compensate changes in the space above the list without reading animated
+    // heights in composition. A larger inset moves rows down; scrolling
+    // forward by that difference leaves a history reader at the same place.
+    val currentHeaderHeightPx by rememberUpdatedState(headerHeightPx)
+    LaunchedEffect(state.sessionId, listState) {
+        var measuredHeaderHeight = currentHeaderHeightPx()
+        snapshotFlow { currentHeaderHeightPx() }.collect { newHeight ->
+            val delta = headerGrowthCompensation(measuredHeaderHeight, newHeight, followsTail)
+            measuredHeaderHeight = newHeight
+            if (delta != 0f) listState.scrollBy(delta)
+        }
     }
     LaunchedEffect(rowIDs) {
         heights.keys.retainAll(rowIDs)
@@ -992,11 +1023,15 @@ internal fun ChatTranscript(
                 // page; acknowledging composition alone is too early.
                 val version = state.historyVersion
                 val messagesVersion = state.messagesVersion
+                val tailStatus = showTailStatus
                 val placeable = measurable.measure(constraints)
                 layout(placeable.width, placeable.height) {
                     placeable.place(0, 0)
                     renderedHistoryVersion = version
                     renderedMessagesVersion = messagesVersion
+                    // A measured status resize is not a card expansion: tail-follow
+                    // may correct to the bottom without detaching the reader.
+                    renderedTailStatusVisible = tailStatus
                 }
             }.then(
                 if (targetMessageId != null && locateRequested) {
@@ -1026,7 +1061,7 @@ internal fun ChatTranscript(
                         .onSizeChanged { historyHeight = it.height },
                 ) {
                     if (showsControl) {
-                        HistoryControl(paging.phase, state.hasMore, state.isSyncingTail, onRetryHistory)
+                        HistoryControl(paging.phase, state.hasMore, state.isSyncingTail, pullPhase, onRetryHistory)
                     }
                 }
             }
@@ -1090,6 +1125,9 @@ internal fun ChatTranscript(
                     }
                 }
                 }
+                // Keep the status in the last content item's layout rather than adding
+                // a lazy item: row indices, locate targets and watermarks stay unchanged.
+                if (index == rows.lastIndex && pending == null && showTailStatus) TailSyncNotice()
             }
             pending?.let { waiting ->
                 item(key = waiting.presentationKey, contentType = waiting.block.contentKind) {
@@ -1101,17 +1139,13 @@ internal fun ChatTranscript(
                             modifier = Modifier.padding(top = if (rows.isEmpty()) 0.dp else 12.dp),
                         )
                     }
+                    if (showTailStatus) TailSyncNotice()
                 }
             }
         }
         }
         if (awaitingFirstViewport) {
             ChatOpeningPlaceholder(pending, state.header, onOpenWaitingActions)
-        }
-        // The pull's own two words (P6s): over the thread's top, never a row —
-        // a row would change the list's indices and the reading anchor with them.
-        if (!awaitingFirstViewport && pullPhase != PullToLoadPhase.IDLE) {
-            PullToLoadIndicator(pullPhase, Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
         }
         // The transient scrollbar: a long conversation says where it is for a
         // second after the last movement, and never takes a touch.
@@ -1190,15 +1224,6 @@ private fun TranscriptWaitingRow(
 }
 
 /**
- * Floating round button to jump back to the latest messages in the thread —
- * matches the web's circular `ScrollToBottomButton` and native iOS/Android
- * circular floating controls rather than a labelled text pill. While
- * [unseenCount] rows landed below the reader, the web swaps the chevron for
- * the button's filled form with the count in it (10px tabular numerals, 99
- * at most — `ScrollToBottomButton`'s `99+`), so the button itself says how
- * much is waiting; the circle keeps this port's 40dp reach under a finger.
- */
-/**
  * Web `MessageActions`: the line under a message — copy, the history actions,
  * share-a-turn, details and the time. A user message has one when there is
  * anything on it (its words, a turn to share, a fork, a time); an assistant
@@ -1219,6 +1244,7 @@ internal fun showsMessageActionsRow(
     hasFooter
 }
 
+/** One floating surface for chevron, unseen count, or the ongoing jump. */
 @Composable
 internal fun JumpToLatestButton(
     jumping: Boolean,
@@ -1229,6 +1255,7 @@ internal fun JumpToLatestButton(
 ) {
     val tokens = MaterialTheme.hapiTokens
     val hasCount = unseenCount > 0
+    val contentColor = tokens.fg
     val label = if (hasCount) {
         // Web: `${t('misc.newMessage')} — ${t('misc.scrollToBottom')}`.
         "${pluralStringResource(R.plurals.chat_new_messages, unseenCount, unseenCount)} — ${
@@ -1239,15 +1266,28 @@ internal fun JumpToLatestButton(
     }
     Surface(
         shape = CircleShape,
-        // Web: the count form is `bg-[var(--app-button)]` with its own border
-        // and text; the plain form is the secondary surface with a hairline.
-        color = if (hasCount) tokens.button else tokens.dialogBg,
-        contentColor = if (hasCount) tokens.buttonText else tokens.fg,
-        border = BorderStroke(1.dp, if (hasCount) tokens.button else tokens.border),
-        shadowElevation = 6.dp,
+        color = tokens.dialogBg,
+        contentColor = contentColor,
+        border = BorderStroke(0.5.dp, BerryDesign.whisperRim(tokens)),
+        shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(40.dp)
+            .shadow(
+                elevation = 8.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = BerryDesign.shadowAmbient(tokens),
+                spotColor = BerryDesign.shadowSpot(tokens),
+            )
+            .drawWithCache {
+                drawFrostedGlassRim(
+                    cornerRadius = 20.dp,
+                    isDark = tokens.isDark,
+                    strokeWidth = 0.5.dp,
+                )
+            }
             .clip(CircleShape)
             .clickable(enabled = !jumping, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
@@ -1287,35 +1327,21 @@ internal fun JumpToLatestButton(
     }
 }
 
-/**
- * The pull past the top of the thread (P6s): "keep pulling" until the trigger,
- * then "release" — the same two states a system pull-to-refresh has, over the
- * thread's own top rather than as a list row, so nothing below it shifts.
- */
 @Composable
-private fun PullToLoadIndicator(phase: PullToLoadPhase, modifier: Modifier = Modifier) {
-    val tokens = MaterialTheme.hapiTokens
-    Surface(
-        shape = CircleShape,
-        color = tokens.dialogBg,
-        contentColor = tokens.fg,
-        border = BorderStroke(1.dp, tokens.border),
-        shadowElevation = 2.dp,
-        tonalElevation = 0.dp,
-        modifier = modifier.testTag("chat-pull-to-load"),
-    ) {
-        Text(
-            text = stringResource(
-                if (phase == PullToLoadPhase.READY) R.string.chat_pull_to_load_release
-                else R.string.chat_pull_to_load_keep_pulling,
-            ),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.hapi.hint,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
+internal fun ChatInlineLoadingNotice(@androidx.annotation.StringRes label: Int, tag: String) {
+    Text(
+        text = stringResource(label),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag(tag).semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.hapiTokens.hint,
+        textAlign = TextAlign.Center,
+    )
 }
+
+@Composable
+private fun TailSyncNotice() =
+    ChatInlineLoadingNotice(R.string.chat_syncing_latest_messages, "chat-tail-sync-status")
 
 /**
  * The thread's transient scrollbar (P6s): a 3dp mark on the right edge while a
@@ -1477,35 +1503,41 @@ private data class TailLayout(
     val canScrollForward: Boolean,
     val messagesVersion: Long,
     val jumpToken: Long,
+    val tailStatusVisible: Boolean,
 )
+
+private val ChatHistoryPagingState.Phase.isHistoryPageBusy: Boolean
+    get() = this == ChatHistoryPagingState.Phase.Loading ||
+        this == ChatHistoryPagingState.Phase.Retrying || this is ChatHistoryPagingState.Phase.AwaitingLayout
 
 @Composable
 private fun HistoryControl(
     phase: ChatHistoryPagingState.Phase,
     hasMore: Boolean,
     syncing: Boolean,
+    pullPhase: PullToLoadPhase,
     onClick: () -> Unit,
 ) {
-    val busy = phase == ChatHistoryPagingState.Phase.Loading ||
-        phase == ChatHistoryPagingState.Phase.Retrying || phase is ChatHistoryPagingState.Phase.AwaitingLayout
+    val busy = phase.isHistoryPageBusy
+    val pulling = pullPhase != PullToLoadPhase.IDLE
     TextButton(
-        onClick = onClick, enabled = hasMore && !busy && !syncing,
+        onClick = onClick, enabled = hasMore && !busy && !syncing && !pulling,
         modifier = Modifier.fillMaxWidth().height(44.dp).testTag("chat-history"),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (hasMore && busy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-            Text(
-                stringResource(when {
-                    !hasMore -> R.string.chat_history_beginning
-                    busy -> R.string.chat_loading_older
-                    phase == ChatHistoryPagingState.Phase.Failed -> R.string.chat_history_retry
-                    phase == ChatHistoryPagingState.Phase.Paused -> R.string.chat_history_continue
-                    hasMore -> R.string.chat_history_load
-                    else -> R.string.chat_history_beginning
-                }),
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
+        Text(
+            stringResource(when {
+                busy -> R.string.chat_loading_older
+                pullPhase == PullToLoadPhase.READY -> R.string.chat_pull_to_load_release
+                pullPhase == PullToLoadPhase.PULLING -> R.string.chat_pull_to_load_keep_pulling
+                !hasMore -> R.string.chat_history_beginning
+                phase == ChatHistoryPagingState.Phase.Failed -> R.string.chat_history_retry
+                phase == ChatHistoryPagingState.Phase.Paused -> R.string.chat_history_continue
+                else -> R.string.chat_history_load
+            }),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (busy || pulling) MaterialTheme.hapiTokens.hint else Color.Unspecified,
+            modifier = if (busy) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+        )
     }
 }
 

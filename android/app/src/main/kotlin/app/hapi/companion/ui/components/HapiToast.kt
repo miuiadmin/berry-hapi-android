@@ -1,23 +1,19 @@
 package app.hapi.companion.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateListOf
-import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,17 +22,28 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -44,7 +51,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -53,20 +59,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.R
+import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapiTokens
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -77,58 +87,42 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * The app's toasts (web `ToastProvider`, once at the root of the app): every page shows into
- * this one strip, and [AppToasts] draws it over whatever page is up — a toast said in the list
- * is still up when a conversation is opened within its six seconds, as on the web.
- * Composed without a provider, it is one state of its own, so a page or a test still has a strip to show into.
- */
+/** Local notices and foreground Hub notifications share a single host. */
 val LocalHapiToasts: ProvidableCompositionLocal<HapiToastHostState> = staticCompositionLocalOf { HapiToastHostState() }
 
-/** How long a toast stays up unless the one showing it says otherwise (web `TOAST_DURATION_MS`). */
 const val HAPI_TOAST_DURATION_MS: Long = 6_000
 
-/** Web `max-w-sm`: a toast is at most this wide. */
 private val ToastMaxWidth = 384.dp
-private val ToastCornerRadius = 20.dp
-private val ToastShape = RoundedCornerShape(ToastCornerRadius)
-
-/**
- * How far up a card has to be lifted to be taken away: a third of itself, but never more than
- * this, so a tall one (a long body under its title) is no harder to dismiss than a short one.
- */
 private val ToastLiftAway = 32.dp
+private val ToastPullOpen = 44.dp
+private const val MaxWaitingToasts = 8
 
-/** A word to press in a toast (web `action: { label, onClick }`). */
 class HapiToastAction(val label: String, val onClick: () -> Unit)
 
+enum class HapiToastPriority { Routine, Normal, Actionable }
+
+enum class HapiToastGlyph { Message, Attention, Completed }
+
 /**
- * What a toast says and does (web `Toast` of `lib/toast-context.tsx`).
- *
- * @property[key] the name the one showing it gave it: shown again under the same name it takes
- * the place of the one there, timer and all — a notice that changes as it goes is one toast,
- * not a line of them.
- * @property[durationMs] how long it stays up: [HAPI_TOAST_DURATION_MS] unless said otherwise,
- * `null` until it is closed.
- * @property[action] a word to press in it; pressing it closes the toast, then does what
- * it says — unless [actionDismisses] says otherwise.
- * @property[onClick] what a touch on the toast itself does, once it has closed it (the web's
- * goes to the session the toast is about). A finger that has moved on the card is not that
- * touch: only a deliberate tap opens it.
+ * A key replaces the same notice in place and resets its duration. Null duration is persistent.
+ * [onOpen] is for a conversation destination and enables the handle and downward gesture.
+ * [onClick] retains the existing local notice tap-to-close behavior (including the stop notice).
+ * The optional inline action normally closes first; the stop action updates its notice in place.
  */
 class HapiToastWords(
     val title: String,
-    /** What is said under the title; nothing when empty (the web renders an empty block there all the same). */
     val body: String = "",
     val key: String? = null,
     val durationMs: Long? = HAPI_TOAST_DURATION_MS,
     val action: HapiToastAction? = null,
-    /** Whether pressing the word closes the toast first, as the web's does. The notice of a stop keeps its place: what the word does is the next thing it says. */
     val actionDismisses: Boolean = true,
+    val priority: HapiToastPriority = HapiToastPriority.Normal,
+    val onOpen: (() -> Unit)? = null,
+    val dismissOnTap: Boolean = true,
     val onClick: () -> Unit = {},
+    val glyph: HapiToastGlyph? = null,
 )
 
-/** One toast as it is up: what it says, under its id (web `Toast` with its `id`). */
 class HapiToastUp(val id: String, val words: HapiToastWords)
 
 /** What times a toast's stay (the web's `setTimeout`): the app's runs on the main dispatcher; a test's is turned by hand. */
@@ -150,235 +144,317 @@ fun interface HapiToastTimer {
     }
 }
 
-/**
- * The toasts that are up, for whoever draws them with [HapiToastHost] (web
- * `ToastProvider`): shown in the order they came, each taken down when its
- * time is up, by a touch on it, by a drag up (the phone's way of closing a
- * notification), or by whoever shows one under the same name.
- */
+/** One visible card and a bounded waiting queue. Only the visible card is timed. */
 @Stable
-class HapiToastHostState(private val timer: HapiToastTimer = HapiToastTimer.Main) {
+class HapiToastHostState(
+    private val timer: HapiToastTimer = HapiToastTimer.Main,
+    private val nowMs: () -> Long = SystemClock::uptimeMillis,
+) {
     private val lock = Any()
-    private val nextId = AtomicLong()
-    /** By toast id: the timer of the toast up under it, and what tells whether a timer that went off is still that toast's. */
-    private val timers = HashMap<String, Timer>()
+    private var nextId = 0L
+    private val waiting = mutableListOf<HapiToastUp>()
+    private var activeTimer: Timer? = null
+    private var remainingMs: Long? = null
+    private var touched: HapiToastUp? = null
+    private var replacement: HapiToastUp? = null
+    private var hideOnRelease = false
 
-    private class Timer(val token: Any, val cancel: () -> Unit)
+    private class Timer(val startedMs: Long, var cancel: () -> Unit = {})
 
-    private val mutableToasts = mutableStateOf<List<HapiToastUp>>(emptyList())
+    private var visible by mutableStateOf<HapiToastUp?>(null)
+    internal val current: HapiToastUp? get() = visible
+    val toasts: List<HapiToastUp> get() = listOfNotNull(current)
 
-    /** What is up, the first shown first. */
-    val toasts: List<HapiToastUp> get() = mutableToasts.value
-
-    /** Puts one up and returns its id: a new one at the end, or in place of the one shown under the same name. */
-    fun show(words: HapiToastWords): String {
-        val id = words.key?.let { "named:$it" } ?: "toast-${nextId.incrementAndGet()}"
-        synchronized(lock) {
-            timers.remove(id)?.cancel?.invoke()
-            val up = mutableToasts.value
-            mutableToasts.value =
-                if (up.none { it.id == id }) up + HapiToastUp(id, words)
-                else up.map { if (it.id == id) HapiToastUp(id, words) else it }
-            // Up until it is closed when it has no time of its own.
-            words.durationMs?.let { duration ->
-                val token = Any()
-                // A timer that went off while its toast was being shown again under the same name is
-                // not the new one's, and takes nothing down (as one clock's callbacks never overlap on the web).
-                timers[id] = Timer(token, timer.after(duration) { dismissIf(id, token) })
+    fun show(words: HapiToastWords): String = synchronized(lock) {
+        val id = words.key?.let { "named:$it" } ?: "toast-${++nextId}"
+        val incoming = HapiToastUp(id, words)
+        val active = visible
+        val pendingIndex = waiting.indexOfFirst { it.id == id }
+        when {
+            active == null -> activate(incoming)
+            active.id == id -> if (touched === active) replacement = incoming else activate(incoming)
+            pendingIndex >= 0 -> waiting[pendingIndex] = incoming
+            else -> {
+                waiting += incoming
+                if (waiting.size > MaxWaitingToasts) {
+                    // Keep the newest information at each priority (especially permission/input/failures).
+                    waiting.remove(waiting.minBy { it.words.priority })
+                }
+                showActionableOverRoutine()
             }
         }
-        return id
+        id
     }
 
-    private fun dismissIf(id: String, token: Any) {
-        synchronized(lock) {
-            if (timers[id]?.token === token) dismissId(id)
+    private fun showActionableOverRoutine() {
+        if (touched == null && visible?.words?.priority == HapiToastPriority.Routine &&
+            waiting.any { it.words.priority == HapiToastPriority.Actionable }
+        ) promote()
+    }
+
+    private fun activate(toast: HapiToastUp?) {
+        activeTimer?.cancel?.invoke()
+        activeTimer = null
+        touched = null
+        replacement = null
+        hideOnRelease = false
+        visible = toast
+        remainingMs = toast?.words?.durationMs
+        startTimer()
+    }
+
+    private fun startTimer() {
+        val duration = remainingMs ?: return
+        val scheduled = Timer(nowMs())
+        activeTimer = scheduled
+        scheduled.cancel = timer.after(duration.coerceAtLeast(0L)) {
+            synchronized(lock) { if (activeTimer === scheduled) promote() }
         }
     }
 
-    /** Takes down the toast with this id, if it is up. */
-    fun dismissId(id: String) {
-        synchronized(lock) {
-            timers.remove(id)?.cancel?.invoke()
-            val up = mutableToasts.value
-            if (up.any { it.id == id }) mutableToasts.value = up.filterNot { it.id == id }
-        }
+    private fun promote() {
+        val next = waiting.maxByOrNull { it.words.priority }
+        waiting.remove(next)
+        activate(next)
     }
 
-    /** Takes down the toast shown under this name, if it is up (web `dismissToast(key)`). */
+    internal fun beginTouch(toast: HapiToastUp): Boolean = synchronized(lock) {
+        if (visible !== toast || touched != null) return false
+        touched = toast
+        activeTimer?.let { scheduled ->
+            activeTimer = null
+            scheduled.cancel()
+            remainingMs = remainingMs?.minus(nowMs() - scheduled.startedMs)
+        }
+        true
+    }
+
+    internal fun endTouch(toast: HapiToastUp) = synchronized(lock) {
+        if (touched !== toast) return
+        touched = null
+        val next = replacement
+        when {
+            hideOnRelease -> promote()
+            next != null -> activate(next)
+            else -> startTimer()
+        }
+        showActionableOverRoutine()
+    }
+
+    /** Only the card the user actually touched can open or execute an action. */
+    internal fun interact(toast: HapiToastUp, dismiss: Boolean, action: () -> Unit = {}): Boolean {
+        synchronized(lock) {
+            if (visible !== toast) return false
+            if (dismiss) promote()
+        }
+        action()
+        return true
+    }
+
+    fun dismissId(id: String) = synchronized(lock) {
+        waiting.removeAll { it.id == id }
+        if (visible?.id == id) promote()
+    }
+
     fun dismiss(key: String) = dismissId("named:$key")
 
-    /** Takes them all down. */
-    fun dismissAll() {
-        synchronized(lock) {
-            timers.values.forEach { it.cancel() }
-            timers.clear()
-            mutableToasts.value = emptyList()
+    internal fun dismissMatching(deferWhileTouching: Boolean = false, matches: (String) -> Boolean) = synchronized(lock) {
+        waiting.removeAll { it.words.key?.let(matches) == true }
+        if (visible?.words?.key?.let(matches) == true) {
+            if (deferWhileTouching && touched != null) hideOnRelease = true else promote()
         }
     }
-}
 
-/**
- * The web's strip of toasts (`ToastContainer.tsx`: `fixed inset-x-0
- * top-[calc(env(safe-area-inset-top)+1rem)] z-50 flex flex-col items-center
- * gap-2 px-3`): across the whole width under the status bar's inset and 16,
- * each toast centred and as wide as the screen less its 12px margins allow,
- * at most 384, 8 between them, the first shown on top. The caller places the
- * strip over everything else. With nothing up it draws nothing.
- */
-private class AnimatedToastSlot(
-    val toast: HapiToastUp,
-    val visibleState: MutableTransitionState<Boolean>,
-)
+    fun dismissAll() = synchronized(lock) {
+        waiting.clear()
+        activate(null)
+    }
+}
 
 @Composable
 fun HapiToastHost(state: HapiToastHostState, modifier: Modifier = Modifier) {
+    val active = state.current
     val reducedMotion = rememberReducedMotion()
-    // Read in composition: what is up is a snapshot state, so the strip follows it.
-    val liveToasts = state.toasts
-    val slots = remember { mutableStateListOf<AnimatedToastSlot>() }
-
-    // Synchronize active + gracefully exiting slots so top toasts slide down
-    // smoothly on entry and slide back up out of the top edge on dismissal.
+    // Keep one slot, even during the exit. A queued successor replaces the contents of the slot,
+    // rather than mounting its card beside a departing one.
+    val hostModifier = modifier
+        .fillMaxWidth()
+        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
+        .padding(top = 16.dp, start = 12.dp, end = 12.dp)
     if (reducedMotion) {
-        if (slots.size != liveToasts.size || slots.indices.any { slots[it].toast != liveToasts[it] }) {
-            slots.clear()
-            liveToasts.forEach { toast ->
-                slots.add(AnimatedToastSlot(toast, MutableTransitionState(true)))
-            }
+        if (active != null) key(active) {
+            FloatingToastCard(active, state, interactive = true, modifier = hostModifier)
         }
     } else {
-        val liveById = liveToasts.associateBy { it.id }
-        val liveByKey = liveToasts.mapNotNull { t -> t.words.key?.let { it to t } }.toMap()
-        val matchedLiveIds = HashSet<String>()
-        // Update/replace existing live slots in place (matching by explicit `words.key` first
-        // so replacing a keyed toast never renders both an exiting old copy and a new copy).
-        for (i in slots.indices) {
-            val slot = slots[i]
-            val slotKey = slot.toast.words.key
-            val incoming = liveById[slot.toast.id]
-                ?: slotKey?.let { liveByKey[it] }
-            if (incoming == null) {
-                slot.visibleState.targetState = false
-            } else {
-                matchedLiveIds.add(incoming.id)
-                if (incoming != slot.toast) {
-                    // Replace in place while keeping the visible slot smoothly mounted (no double popup).
-                    slots[i] = AnimatedToastSlot(incoming, MutableTransitionState(true).apply { targetState = true })
-                } else {
-                    slot.visibleState.targetState = true
-                }
-            }
-        }
-        liveToasts.forEach { incoming ->
-            if (incoming.id !in matchedLiveIds) {
-                slots.add(AnimatedToastSlot(incoming, MutableTransitionState(false).apply { targetState = true }))
-            }
-        }
-    }
-
-    // Prune slots once their slide-up exit animation finishes.
-    val finishedIds = slots.filter { !it.visibleState.currentState && !it.visibleState.targetState }.map { it.toast.id }
-    if (finishedIds.isNotEmpty()) {
-        LaunchedEffect(finishedIds) {
-            slots.removeAll { it.toast.id in finishedIds && !it.visibleState.currentState && !it.visibleState.targetState }
-        }
-    }
-
-    if (slots.isEmpty()) return
-    val enter = slideInVertically(
-        animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.80f, stiffness = 420f),
-        initialOffsetY = { -it - 48 },
-    ) + scaleIn(
-        animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.82f, stiffness = 440f),
-        initialScale = 0.94f,
-    ) + fadeIn(animationSpec = tween(durationMillis = 160))
-    val exit = slideOutVertically(
-        animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing),
-        targetOffsetY = { -it - 48 },
-    ) + scaleOut(
-        animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing),
-        targetScale = 0.95f,
-    ) + fadeOut(animationSpec = tween(durationMillis = 160))
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 16.dp, start = 12.dp, end = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        // Keyed by the toast itself: one shown again under the same name takes the other's
-        // place as a whole new toast, dragging nothing of its state with it (a drag left
-        // half-done does not lift the one that replaced it).
-        for (slot in slots) key(slot.toast) {
-            if (reducedMotion) {
-                HapiToast(slot.toast, onDismiss = { state.dismissId(slot.toast.id) })
-            } else {
-                AnimatedVisibility(
-                    visibleState = slot.visibleState,
-                    enter = enter,
-                    exit = exit,
-                ) {
-                    HapiToast(slot.toast, onDismiss = { state.dismissId(slot.toast.id) })
-                }
+        AnimatedVisibility(
+            visible = active != null,
+            modifier = hostModifier,
+            enter = slideInVertically(
+                animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.80f, stiffness = 420f),
+                initialOffsetY = { -it - 48 },
+            ) + fadeIn(animationSpec = tween(160)),
+            exit = slideOutVertically(
+                animationSpec = tween(200, easing = FastOutLinearInEasing),
+                targetOffsetY = { -it - 48 },
+            ) + fadeOut(animationSpec = tween(160)),
+        ) {
+            var last by remember { mutableStateOf<HapiToastUp?>(null) }
+            if (active != null && active !== last) SideEffect { last = active }
+            val displayed = active ?: last
+            if (displayed != null) key(displayed) {
+                FloatingToastCard(displayed, state, interactive = active != null, modifier = Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-/**
- * One toast as the web's container draws it: its card, closed when its time is
- * up, by a touch on it, by a drag up, or by its word.
- */
 @Composable
-private fun HapiToast(toast: HapiToastUp, onDismiss: () -> Unit) {
+private fun FloatingToastCard(
+    toast: HapiToastUp,
+    state: HapiToastHostState,
+    interactive: Boolean,
+    modifier: Modifier,
+) {
     val words = toast.words
-    HapiToastCard(
-        title = words.title,
-        body = words.body,
-        actionLabel = words.action?.label,
-        onAction = words.action?.let { action ->
-            { if (words.actionDismisses) onDismiss(); action.onClick() }
-        },
-        onDismiss = onDismiss,
-        onClick = { onDismiss(); words.onClick() },
-        tag = "toast",
-        // A toast of the strip is closed the phone's way: dragged up.
-        dragToDismiss = true,
-    )
+    val tokens = MaterialTheme.hapiTokens
+    val shape = BerrySurfaceSpec.FloatingShape
+    val corner = BerrySurfaceSpec.FloatingCorner
+    val haptics = rememberHapiHaptics()
+    val reducedMotion = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
+    val open = words.onOpen
+    val click = open ?: words.onClick.takeIf { words.dismissOnTap }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var settle by remember { mutableStateOf<Job?>(null) }
+    val gestures = if (!interactive) Modifier else Modifier.pointerInput(toast, reducedMotion, haptics) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!state.beginTouch(toast)) return@awaitEachGesture
+            settle?.cancel()
+            dragOffset = 0f
+            var travel = Offset.Zero
+            var dragged = false
+            var hadMultiplePointers = false
+            var target = ToastGesture.None
+            var committed = false
+            val upPx = min(size.height / 3f, ToastLiftAway.toPx())
+            val downPx = ToastPullOpen.toPx()
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pointer = event.changes.firstOrNull { it.id == down.id }
+                    if (event.changes.count { it.pressed || it.previousPressed } > 1) hadMultiplePointers = true
+                    if (hadMultiplePointers) {
+                        event.changes.forEach { it.consume() }
+                        target = ToastGesture.None
+                    } else if (pointer != null && pointer.pressed) {
+                        travel += pointer.position - pointer.previousPosition
+                        val distance = travel.getDistance()
+                        val slop = viewConfiguration.touchSlop
+                        if (dragged || distance > slop) {
+                            dragged = true
+                            pointer.consume() // Cancel any tap, including one starting over the inline action.
+                            val y = travel.y * ((distance - slop).coerceAtLeast(0f) / distance.coerceAtLeast(1f))
+                            dragOffset = if (abs(travel.y) > abs(travel.x)) {
+                                if (open != null) y.coerceIn(-2 * upPx, 2 * downPx) else y.coerceIn(-2 * upPx, 0f)
+                            } else 0f
+                            val next = when {
+                                dragOffset < -upPx -> ToastGesture.Dismiss
+                                dragOffset > downPx -> ToastGesture.Open
+                                else -> ToastGesture.None
+                            }
+                            if (next != target && next != ToastGesture.None) haptics.gestureThreshold()
+                            target = next
+                        }
+                    }
+                    if (event.changes.none { it.pressed }) {
+                        if (pointer == null || pointer.isConsumed) target = ToastGesture.None
+                        if (dragged) pointer?.consume()
+                        // Native clickable handles true taps during Main before we release the queue lock.
+                        awaitPointerEvent(PointerEventPass.Final)
+                        break
+                    }
+                }
+                committed = when (target) {
+                    ToastGesture.Dismiss -> state.interact(toast, dismiss = true)
+                    ToastGesture.Open -> open != null && state.interact(toast, dismiss = true, action = open)
+                    ToastGesture.None -> false
+                }
+            } finally {
+                if (!committed && dragOffset != 0f) {
+                    settle = settleBack(scope, dragOffset, reducedMotion) { dragOffset = it }
+                }
+                state.endTouch(toast)
+            }
+        }
+    }
+    Box(modifier, contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier
+                .widthIn(max = ToastMaxWidth)
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .then(gestures)
+                .offset { IntOffset(0, dragOffset.roundToInt()) }
+                .drawWithCache {
+                    softShadow(BerrySurfaceSpec.elevatedSurface(tokens), corner, BerrySurfaceSpec.shadowAmbient(tokens), 18.dp, 8.dp)
+                }
+                .clip(shape)
+                .background(BerrySurfaceSpec.elevatedSurface(tokens), shape)
+                .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), shape)
+                .then(if (interactive && click != null) {
+                    Modifier.clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClickLabel = stringResource(if (open != null) R.string.floating_toast_open_chat else R.string.floating_toast_dismiss),
+                        role = Role.Button,
+                    ) { state.interact(toast, dismiss = true, click) }
+                } else Modifier)
+                .testTag("toast")
+                .semantics(mergeDescendants = true) {
+                    if (interactive) {
+                        liveRegion = LiveRegionMode.Polite
+                        dismiss { state.interact(toast, dismiss = true) }
+                    } else hideFromAccessibility()
+                },
+        ) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    Modifier.padding(horizontal = 13.dp).height(IntrinsicSize.Max).testTag("toast-inner"),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    words.glyph?.let { glyph ->
+                        Icon(
+                            imageVector = when (glyph) {
+                                HapiToastGlyph.Message -> HapiIcons.Message
+                                HapiToastGlyph.Attention -> HapiIcons.ToolAlertTriangle
+                                HapiToastGlyph.Completed -> HapiIcons.Check
+                            },
+                            contentDescription = null,
+                            tint = if (glyph == HapiToastGlyph.Attention) tokens.badgeWarningText else tokens.hint,
+                            modifier = Modifier.padding(top = 13.dp).size(18.dp),
+                        )
+                    }
+                    ToastWords(words.title, words.body, "toast", Modifier.weight(1f), compact = true)
+                    words.action?.takeIf { interactive }?.let { action ->
+                        ToastWord(action.label, { state.interact(toast, words.actionDismisses, action.onClick) }, tokens.link, tokens.subtleBg, "toast")
+                    }
+                }
+                if (open != null) {
+                    Box(
+                        Modifier.padding(bottom = 7.dp).size(width = 32.dp, height = 4.dp)
+                            .background(tokens.hint.copy(alpha = 0.8f), CircleShape)
+                            .testTag("toast-handle"),
+                    )
+                }
+            }
+        }
+    }
 }
 
-/**
- * The web's toast card (`components/ui/Toast.tsx`): as wide as the screen
- * less its 12px margins and at most 384px, with a 1px border, its title in
- * 14px semibold, what is to be said of it underneath in the hint's colour, a
- * word to press at the top right and an "x" to close it after that. A touch
- * anywhere on it closes it, as on the web; [onClick] is what else that touch
- * does, once it has.
- *
- * The app's own toasts ([dragToDismiss]) are closed the way a notification
- * on a phone is, instead of by the web's "x": dragged straight up — the card
- * follows the finger, and a third of itself lifted (at most 32dp) takes it
- * away. A finger that moves at all is not the touch that opens it, so a drag that lifts too
- * little (or sideways, or down) neither opens nor takes it down; the card
- * comes back. What cannot drag — accessibility — has the standard "dismiss"
- * action instead of the "x" it cannot see. The banners that share this card
- * keep the web's way altogether.
- *
- * The word to press is 24 high as on the web, but takes a finger over the
- * card's whole height beside what it says — the web's is 24 high for a mouse.
- * Pressed, it is the subtle background, as the web's is when hovered.
- *
- * The shadow is the web's `shadow-lg` (`0 10px 15px -3px` black at a tenth),
- * drawn as one blurred copy of the card ([softShadow]): Material's elevation
- * is lit from above the screen and reads as a smudge under a hairline-bordered
- * surface.
- *
- * [tag] tells the test tags apart: a toast's own are `toast…`, the notice of a
- * stop's `stop-notice…`.
- */
+private enum class ToastGesture { None, Dismiss, Open }
+
+/** Legacy in-chat banner; it keeps its close mark, click behavior and inline action. */
 @Composable
 internal fun HapiToastCard(
     title: String,
@@ -389,141 +465,72 @@ internal fun HapiToastCard(
     onClick: () -> Unit,
     tag: String,
     modifier: Modifier = Modifier,
-    /** Whether the finger may take the card away by dragging it up (the app's toasts do; the web's banners do not). */
-    dragToDismiss: Boolean = false,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val haptics = rememberHapiHaptics()
-    val reducedMotion = rememberReducedMotion()
-    // How far the finger has lifted the card (px, negative going up; 0 = in place), and the
-    // job that brings it back when the finger let go without taking it away. The card follows
-    // the finger while it is on it; the whole card is keyed by its toast in [HapiToastHost],
-    // so one shown again under the same name starts back in place.
-    var lifted by remember { mutableFloatStateOf(0f) }
-    var comingBack by remember { mutableStateOf<Job?>(null) }
-    val scope = rememberCoroutineScope()
-    val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val currentHaptics by rememberUpdatedState(haptics)
-    val currentReducedMotion by rememberUpdatedState(reducedMotion)
-    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
+    val shape = BerrySurfaceSpec.FloatingShape
+    val corner = BerrySurfaceSpec.FloatingCorner
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = modifier
             .widthIn(max = ToastMaxWidth)
             .fillMaxWidth()
-            // The card follows the finger: an offset in the placement, so what it covers moves with it.
-            .offset { IntOffset(0, lifted.roundToInt()) }
             .drawWithCache {
                 softShadow(
                     fill = tokens.dialogBg,
-                    cornerRadius = ToastCornerRadius,
+                    cornerRadius = corner,
                     shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.32f else 0.10f),
                     blur = 18.dp,
                     offsetY = 8.dp,
                 )
             }
-            .clip(ToastShape)
-            .background(tokens.dialogBg, ToastShape)
-            .border(0.5.dp, subtleRim, ToastShape)
-            .drawWithCache { drawFrostedGlassRim(cornerRadius = ToastCornerRadius, isDark = tokens.isDark) }
-            // The card itself only closes the toast: no ripple of its own.
+            .clip(shape)
+            .background(tokens.dialogBg, shape)
+            .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), shape)
+            .drawWithCache { drawFrostedGlassRim(cornerRadius = corner, isDark = tokens.isDark) }
             .clickable(interactionSource = null, indication = null, onClick = onClick)
-            .then(
-                if (dragToDismiss) {
-                    // Dragging beats touching: from the touch slop on, the moves are consumed
-                    // here, which is what tells the card's own (and the word's) tap not to
-                    // happen — a finger that has moved, in any direction, no longer opens
-                    // the conversation the toast is about.
-                    Modifier.pointerInput(Unit) {
-                        var travel = Offset.Zero
-                        var crossedThreshold = false
-                        detectDragGestures(
-                            onDragStart = {
-                                comingBack?.cancel()
-                                travel = Offset(0f, lifted)
-                                crossedThreshold = false
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                travel += dragAmount
-                                // Follow an upward drag, but never dismiss a
-                                // mostly horizontal gesture that drifts up.
-                                lifted = if (-travel.y > abs(travel.x)) travel.y else 0f
-                                val away = min(size.height / 3f, ToastLiftAway.toPx())
-                                val nowCrossed = -lifted > away
-                                if (nowCrossed && !crossedThreshold) {
-                                    crossedThreshold = true
-                                    currentHaptics.gestureThreshold()
-                                } else if (!nowCrossed && crossedThreshold) {
-                                    crossedThreshold = false
-                                }
-                            },
-                            onDragEnd = {
-                                // A third of the card, at most [ToastLiftAway]: a tall one is not
-                                // harder to take away than a short one.
-                                val away = min(size.height / 3f, ToastLiftAway.toPx())
-                                if (-lifted > away) {
-                                    currentOnDismiss()
-                                } else {
-                                    comingBack = settleBack(scope, lifted, currentReducedMotion) { lifted = it }
-                                }
-                            },
-                            onDragCancel = {
-                                comingBack = settleBack(scope, lifted, currentReducedMotion) { lifted = it }
-                            },
-                        )
-                    }
-                } else {
-                    Modifier
-                },
-            )
             .testTag(tag)
-            // Web: the toasts sit in an `aria-live="polite"` strip with `role="status"`.
-            .semantics {
-                liveRegion = LiveRegionMode.Polite
-                // No "x" to see: what cannot drag still has a way to close it.
-                if (dragToDismiss) dismiss { currentOnDismiss(); true }
-            },
+            .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
-        // The 1px border is inside the card, so each part's padding is 13 from the card's
-        // edge (the web's 12) — each part's own, so that the word to press reaches the
-        // card's whole height.
         Row(
             modifier = Modifier.padding(horizontal = 13.dp).height(IntrinsicSize.Max).testTag("$tag-inner"),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(Modifier.weight(1f).padding(vertical = 13.dp).testTag("$tag-words")) {
-                Text(
-                    text = title,
-                    style = HapiTypography.wholeLines(MaterialTheme.typography.bodyMedium).copy(fontWeight = FontWeight.SemiBold),
-                    color = tokens.fg,
-                    modifier = Modifier.testTag("$tag-title"),
-                )
-                // The web's body is a block with 4 above it, there when empty too: a toast
-                // with a title alone is 24 tall within the padding, as on the web.
-                Spacer(Modifier.height(4.dp))
-                if (body.isNotEmpty()) {
-                    Text(
-                        text = body,
-                        style = HapiTypography.wholeLines(HapiTypography.caption),
-                        color = tokens.hint,
-                        modifier = Modifier.testTag("$tag-body"),
-                    )
-                }
-            }
+            ToastWords(title, body, tag, Modifier.weight(1f), compact = false)
             if (actionLabel != null && onAction != null) {
                 ToastWord(actionLabel, onAction, tokens.link, tokens.subtleBg, tag)
             }
-            // Web: the close button is the letter "x" itself, in the hint's colour. The app's
-            // toasts have no "x" to aim at: a drag up (or accessibility's dismiss) closes them.
-            if (!dragToDismiss) {
-                Text(
-                    text = "x",
-                    style = HapiTypography.wholeLines(HapiTypography.caption),
-                    color = tokens.hint,
-                    modifier = Modifier.padding(vertical = 13.dp).testTag("$tag-close"),
-                )
-            }
+            Text(
+                text = "x",
+                style = HapiTypography.wholeLines(HapiTypography.caption),
+                color = tokens.hint,
+                modifier = Modifier.padding(vertical = 13.dp).testTag("$tag-close"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToastWords(title: String, body: String, tag: String, modifier: Modifier, compact: Boolean) {
+    val tokens = MaterialTheme.hapiTokens
+    Column(modifier.padding(vertical = 13.dp).testTag("$tag-words")) {
+        Text(
+            text = title,
+            style = HapiTypography.wholeLines(MaterialTheme.typography.bodyMedium).copy(fontWeight = FontWeight.SemiBold),
+            color = tokens.fg,
+            maxLines = if (compact) 2 else Int.MAX_VALUE,
+            overflow = if (compact) TextOverflow.Ellipsis else TextOverflow.Clip,
+            modifier = Modifier.testTag("$tag-title"),
+        )
+        Spacer(Modifier.height(4.dp))
+        if (body.isNotEmpty()) {
+            Text(
+                text = body,
+                style = HapiTypography.wholeLines(HapiTypography.caption),
+                color = tokens.hint,
+                maxLines = if (compact) 3 else Int.MAX_VALUE,
+                overflow = if (compact) TextOverflow.Ellipsis else TextOverflow.Clip,
+                modifier = Modifier.testTag("$tag-body"),
+            )
         }
     }
 }

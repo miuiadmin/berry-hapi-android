@@ -1857,6 +1857,15 @@ class ChatViewModel(
     val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, false)
 
+    // The tiny title light can react before the already-debounced notices earn a card.
+    val connectionRecovering: StateFlow<Boolean> = combine(
+        sseEngine.connectionState(subscriptionKey),
+        sseEngine.connectionState(SseSubscriptionKey.Global),
+    ) { session, global ->
+        fun ConnectionState.isRecovering() = outageStartedAtUptimeMs != null && phase != ConnectionState.Phase.Suspended
+        session.isRecovering() || global.isRecovering()
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
     /** Session-pipe outage attribution (disconnect reason + optional HTTP code, OPT-27). */
     val sessionOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, null)
@@ -4505,6 +4514,13 @@ class ChatViewModel(
         kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
             runCatching { store.save(sessionId, refs) }
         }
+    }
+
+    internal fun retryConnection(kind: ChatConnectionKind) {
+        if (kind == ChatConnectionKind.SERVER || kind == ChatConnectionKind.AUTH) {
+            sseEngine.requestReconnect(SseSubscriptionKey.Global)
+        }
+        retry()
     }
 
     /** Initial-load error state → try again immediately and reset automatic backoff (OPT-27). */

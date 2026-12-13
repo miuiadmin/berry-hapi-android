@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,22 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/**
- * The web's toasts (read off it with `webref/toast-shoot.cjs`, and
- * `lib/toast-context.tsx`, `components/ToastContainer.tsx`): where one stands,
- * how they stack, how long they stay and what takes them down. Where the app
- * is a phone rather than a desktop it departs from the web on purpose: there
- * is no "x" to aim at — the toast is dragged up, like a notification.
- *
- * The web's numbers, on a phone 412 wide: a toast at 14 from the left, 16
- * from the top, 384 wide and 50 tall with nothing under its title (66 with a
- * line there), its title at 27 and 29, a second one at 74.
- *
- * A drag is measured from the card's centre, or from just inside its bottom
- * where it has further to go: far enough past the touch slop of this
- * environment (16dp at 3x, Robolectric's) to be a drag, and — when it is not
- * to take the toast away — short of the distance that would.
- */
+/** Top card layout, single-slot queue, real touch gestures, and accessibility actions. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
@@ -53,7 +39,8 @@ class HapiToastTest {
 
     /** The web's clock for the toasts, turned by hand: what it has been asked to run, and when. */
     private class FakeTimer : HapiToastTimer {
-        private var now = 0L
+        var now = 0L
+            private set
         private val pending = ArrayList<Pair<Long, () -> Unit>>()
 
         override fun after(delayMs: Long, action: () -> Unit): () -> Unit {
@@ -75,7 +62,8 @@ class HapiToastTest {
     }
 
     private fun mount(timer: HapiToastTimer? = null): HapiToastHostState {
-        val state = HapiToastHostState(timer ?: HapiToastTimer.Main)
+        val state = if (timer is FakeTimer) HapiToastHostState(timer) { timer.now }
+        else HapiToastHostState(timer ?: HapiToastTimer.Main)
         compose.setContent {
             HapiTheme(dynamicColor = false) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -151,18 +139,24 @@ class HapiToastTest {
     }
 
     @Test
-    fun `two stand one under another, 8 apart, the first shown on top`() {
-        val state = mount()
+    fun `two are shown one at a time and the second starts with its full timeout`() {
+        val clock = FakeTimer()
+        val state = mount(clock)
         state.show(HapiToastWords(title = "Cancelled"))
-        state.show(HapiToastWords(title = "Could not cancel — the message is still there", body = "Failed to fetch"))
+        state.show(HapiToastWords(title = "Task completed"))
         compose.waitForIdle()
-
-        val cards = compose.onAllNodesWithTag("toast", useUnmergedTree = true).fetchSemanticsNodes().map { boxOf(it) }
-        assertEquals(2, cards.size)
-        assertEquals(16.dp, cards[0].top)
-        assertEquals(74.dp, cards[1].top, "16 + the first's 50 + 8")
-        assertEquals(140.dp, cards[1].bottom, "74 + 66")
+        assertEquals(1, up("toast"))
         assertEquals("Cancelled", title())
+
+        clock.advanceBy(6_000)
+        compose.waitForIdle()
+        assertEquals(1, up("toast"))
+        assertEquals("Task completed", title())
+        assertEquals(16.dp, box("toast").top)
+        clock.advanceBy(5_999)
+        assertEquals(1, up("toast"))
+        clock.advanceBy(1)
+        assertEquals(0, up("toast"))
     }
 
     @Test
@@ -216,18 +210,19 @@ class HapiToastTest {
         state.show(HapiToastWords(title = "Stopping", key = "the stop", durationMs = null))
         state.show(HapiToastWords(title = "Cancelled"))
         compose.waitForIdle()
-        assertEquals(2, up("toast"))
+        assertEquals(1, up("toast"))
 
         clock.advanceBy(60_000)
         compose.waitForIdle()
-        assertEquals(1, up("toast"), "the other one went with its time")
+        assertEquals(1, up("toast"), "the persistent notice remains at the front")
         assertEquals("Stopping", title())
 
         state.dismiss("a name nothing was shown under")
         compose.waitForIdle()
         assertEquals(1, up("toast"))
         state.dismiss("the stop")
-        compose.waitForIdle()
+        assertEquals("Cancelled", title())
+        clock.advanceBy(6_000)
         assertEquals(0, up("toast"))
     }
 
@@ -302,7 +297,7 @@ class HapiToastTest {
     fun `a touch that has moved is not the touch that opens it - sideways or down`() {
         val state = mount()
         var touched = 0
-        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onClick = { touched += 1 }))
+        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onOpen = { touched += 1 }))
         compose.waitForIdle()
 
         compose.onNodeWithTag("toast").performTouchInput { swipe(center, center + Offset(40.dp.toPx(), 0f), 250) }
@@ -333,7 +328,7 @@ class HapiToastTest {
     fun `a drag straight up takes it away, without opening anything`() {
         val state = mount()
         var touched = 0
-        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onClick = { touched += 1 }))
+        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onOpen = { touched += 1 }))
         compose.waitForIdle()
 
         compose.onNodeWithTag("toast").performTouchInput {
@@ -351,7 +346,7 @@ class HapiToastTest {
     fun `a drag that lifts too little neither takes it away nor opens it, and the card comes back`() {
         val state = mount()
         var touched = 0
-        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onClick = { touched += 1 }))
+        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onOpen = { touched += 1 }))
         compose.waitForIdle()
 
         // Past the touch slop, but under a third of the card lifted.
@@ -365,32 +360,112 @@ class HapiToastTest {
     }
 
     @Test
-    fun `dragging one away leaves the other up, on its own time`() {
-        val clock = FakeTimer()
-        val state = mount(clock)
-        state.show(HapiToastWords(title = "Claude needs your input"))
+    fun `dragging the visible card away advances the queue without opening it`() {
+        val state = mount(FakeTimer())
+        var opened = 0
+        state.show(HapiToastWords(title = "Claude needs your input", onOpen = { opened++ }))
         state.show(HapiToastWords(title = "Task completed"))
-        compose.waitForIdle()
-        assertEquals(2, up("toast"))
+        assertEquals(1, up("toast"))
 
-        compose.onAllNodesWithTag("toast", useUnmergedTree = true)[0]
-            .performTouchInput {
-            // From just inside the card's bottom: a drag far enough up to clear the touch slop
-            // (16dp here) and the dismissal threshold of the tallest card, still on the screen.
+        compose.onNodeWithTag("toast").performTouchInput {
             val fromBottom = bottomCenter - Offset(0f, 2.dp.toPx())
             swipe(fromBottom, fromBottom - Offset(0f, 60.dp.toPx()), 250)
         }
-        compose.waitForIdle()
-        assertEquals(1, up("toast"), "the second is still up")
-        assertEquals("Task completed", title())
-
-        // The six seconds of the second start when it was shown: the first's going has nothing to do with it.
-        clock.advanceBy(5_999)
-        compose.waitForIdle()
+        assertEquals(0, opened)
         assertEquals(1, up("toast"))
-        clock.advanceBy(2)
-        compose.waitForIdle()
+        assertEquals("Task completed", title())
+    }
+
+    @Test
+    fun `only a conversation card has a handle and a drag down opens on release`() {
+        val state = mount(FakeTimer())
+        var opened = 0
+        val card = compose.onNodeWithTag("toast")
+        state.show(HapiToastWords(title = "Task result", dismissOnTap = false))
+        assertEquals(0, up("toast-handle"))
+        card.assertHasNoClickAction()
+        card.performTouchInput { swipe(center, center + Offset(0f, 95.dp.toPx())) }
+        assertEquals(1, up("toast"))
+        card.performSemanticsAction(SemanticsActions.Dismiss)
+
+        state.show(HapiToastWords(title = "Claude needs your input", onOpen = { opened++ }))
+        assertEquals(1, up("toast-handle"))
+        card.performTouchInput { swipe(center, center + Offset(0f, 30.dp.toPx())) }
+        assertEquals(0, opened)
+        assertEquals(1, up("toast"))
+
+        val from = card.fetchSemanticsNode().positionInRoot
+        card.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 95.dp.toPx()))
+        }
+        assertEquals(0, opened, "crossing the threshold alone doesn't open")
+        assertTrue(card.fetchSemanticsNode().positionInRoot.y > from.y)
+        card.performTouchInput { up() }
+        assertEquals(1, opened)
         assertEquals(0, up("toast"))
+    }
+
+    @Test
+    fun `retreating below the threshold or cancelling does not open`() {
+        val state = mount(FakeTimer())
+        var opened = 0
+        state.show(HapiToastWords(title = "Claude needs your input", onOpen = { opened++ }))
+        val card = compose.onNodeWithTag("toast")
+        card.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 95.dp.toPx()))
+            moveBy(Offset(0f, -72.dp.toPx()))
+            up()
+        }
+        assertEquals(0, opened)
+        assertEquals(1, up("toast"))
+        card.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 95.dp.toPx()))
+            cancel()
+        }
+        assertEquals(0, opened)
+        assertEquals(1, up("toast"))
+        card.performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, opened)
+        assertEquals(0, up("toast"))
+    }
+
+    @Test
+    fun `press pauses the remaining timeout even before crossing the touch slop`() {
+        val clock = FakeTimer()
+        val state = mount(clock)
+        state.show(HapiToastWords(title = "Network notice", dismissOnTap = false))
+        clock.advanceBy(5_000)
+        val card = compose.onNodeWithTag("toast")
+        card.performTouchInput { down(center) }
+        clock.advanceBy(30_000)
+        assertEquals(1, up("toast"))
+        card.performTouchInput { up() }
+        clock.advanceBy(999)
+        assertEquals(1, up("toast"))
+        clock.advanceBy(1)
+        assertEquals(0, up("toast"))
+    }
+
+    @Test
+    fun `replacement and actionable preemption wait for a finger to leave`() {
+        val state = mount(FakeTimer())
+        state.show(HapiToastWords(title = "Original", key = "ready", priority = HapiToastPriority.Routine, dismissOnTap = false))
+        val card = compose.onNodeWithTag("toast")
+        card.performTouchInput { down(center) }
+        state.show(HapiToastWords(title = "Replacement", key = "ready", priority = HapiToastPriority.Routine, dismissOnTap = false))
+        assertEquals("Original", title())
+        card.performTouchInput { up() }
+        assertEquals("Replacement", title())
+
+        card.performTouchInput { down(center) }
+        state.show(HapiToastWords(title = "Permission Request", priority = HapiToastPriority.Actionable))
+        assertEquals("Replacement", title())
+        card.performTouchInput { up() }
+        assertEquals("Permission Request", title())
+        assertEquals(1, up("toast"))
     }
 
     @Test
@@ -451,7 +526,7 @@ class HapiToastTest {
     fun `accessibility can dismiss it without opening anything`() {
         val state = mount()
         var touched = 0
-        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onClick = { touched += 1 }))
+        state.show(HapiToastWords(title = "Claude needs your input", body = "in session-mc", onOpen = { touched += 1 }))
         compose.waitForIdle()
 
         compose.onNodeWithTag("toast").performSemanticsAction(SemanticsActions.Dismiss)
@@ -478,7 +553,7 @@ class HapiToastTest {
         state.show(HapiToastWords(title = "One", key = "a"))
         state.show(HapiToastWords(title = "Two"))
         compose.waitForIdle()
-        assertEquals(2, up("toast"))
+        assertEquals(1, up("toast"))
 
         state.dismissAll()
         compose.waitForIdle()
