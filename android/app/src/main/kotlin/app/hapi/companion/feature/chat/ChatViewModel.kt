@@ -1,5 +1,8 @@
 package app.hapi.companion.feature.chat
 
+import app.hapi.data.api.asMessageReadFailure
+import app.hapi.protocol.window.MessageReadFailure
+
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
 import app.hapi.companion.CrashLogStore
@@ -301,6 +304,7 @@ data class ChatPageLoadError(
     val targetMessageId: String? = null,
     /** The locate attempt a `context` failure belongs to ([ChatViewModel.retryLocateTarget]'s guard). */
     val locateVersion: Int? = null,
+    val cause: MessageReadFailure? = null,
 ) {
     enum class Kind { OLDER, NEWER, CONTEXT }
 }
@@ -325,7 +329,7 @@ internal sealed interface LocateTarget {
     ) : LocateTarget
     data class Missing(override val version: Int, val messageUnavailable: Boolean) : LocateTarget
     /** Retry budget exhausted; the route has been consumed, but the user can try again. */
-    data class Failed(override val version: Int, val target: ChatOpenTarget) : LocateTarget
+    data class Failed(override val version: Int, val target: ChatOpenTarget, val cause: MessageReadFailure? = null) : LocateTarget
 
     sealed interface Destination {
         data class Message(
@@ -646,6 +650,7 @@ data class ChatUiState(
     val tailLoadFailed: Boolean = false,
     /** Tail sync warning — the connection/staleness banner. */
     val warning: String?,
+    val messageReadFailure: MessageReadFailure? = null,
     /**
      * A history page failed and the reader can re-ask for that page alone
      * (web `pageLoadError`): `older` is a backward page, `newer` a forward
@@ -1734,7 +1739,7 @@ class ChatViewModel(
     private val subscriptionKey = SseSubscriptionKey.Session(sessionId)
 
     private val windowStore = MutableStateFlow<MessageWindowStore?>(null)
-    private val detailLoadFailed = MutableStateFlow(false)
+    private val detailReadFailure = MutableStateFlow<MessageReadFailure?>(null)
 
     private val mutableLocateTarget = MutableStateFlow<LocateTarget?>(
         initialTarget?.normalized()?.let { LocateTarget.Pending(it, version = 1) },
@@ -1869,6 +1874,18 @@ class ChatViewModel(
     /** Session-pipe outage attribution (disconnect reason + optional HTTP code, OPT-27). */
     val sessionOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, null)
+    // Home's combined banner prioritizes resync. Chat shows no resync banner,
+    // so read the Hub's outage independently instead of briefly mislabeling it.
+    val hubOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(SseSubscriptionKey.Global)
+        .stateIn(scope, SharingStarted.Eagerly, null)
+    private val mutableManualHistoryRetry = MutableStateFlow(false)
+    internal val manualHistoryRetry = mutableManualHistoryRetry.asStateFlow()
+    private val mutablePendingPanelRequest = MutableStateFlow(0)
+    /** A notification asked for this conversation's waiting list; the screen consumes its bump. */
+    internal val pendingPanelRequest = mutablePendingPanelRequest.asStateFlow()
+    internal fun openPendingPanelFromNotification() {
+        mutablePendingPanelRequest.value += 1
+    }
 
     // ------------------------------------------- Cursor chat-store gate (C) --
 
@@ -2645,7 +2662,7 @@ class ChatViewModel(
         val detail: Session?,
         val summary: SessionSummary?,
         val machines: List<Machine>,
-        val detailLoadFailed: Boolean,
+        val detailReadFailure: MessageReadFailure?,
         /** DSH historical fork entry suppressed by a hub 404 this session visit. */
         val dshHistoricalForkSuppressed: Boolean,
         val permissionOverrides: Map<String, PermissionRowOverride>,
@@ -2693,7 +2710,7 @@ class ChatViewModel(
                 sessionStore.sessionDetail(sessionId),
                 summaryFlow(),
                 machineStore.machines,
-                detailLoadFailed,
+                detailReadFailure,
                 dshHistoricalForkSuppressed,
                 permissionOverrides,
                 cursorChatStoreProbe,
@@ -3869,7 +3886,7 @@ class ChatViewModel(
         /** The row's block, with the jump's search word and its first hit when it carried one. */
         data class Found(val blockId: String, val search: SearchMatchTarget? = null) : MessageLocationResult
         data object Missing : MessageLocationResult
-        data object RetryExhausted : MessageLocationResult
+        data class RetryExhausted(val cause: MessageReadFailure?) : MessageLocationResult
     }
 
     private fun resolvePendingLocation(store: MessageWindowStore) {
@@ -3941,7 +3958,8 @@ class ChatViewModel(
                     if (liveRequestId != null) awaitRequestConsumption(version, liveRequestId)
                 }
                 MessageLocationResult.Missing -> finishMissingLocation(version, messageUnavailable = true)
-                MessageLocationResult.RetryExhausted -> finishLocationWithoutAnchor(LocateTarget.Failed(version, pending.target))
+                is MessageLocationResult.RetryExhausted ->
+                    finishLocationWithoutAnchor(LocateTarget.Failed(version, pending.target, result.cause))
             }
         }
     }
@@ -3951,6 +3969,7 @@ class ChatViewModel(
         resolving: LocateTarget.Resolving,
         messageId: String,
     ): MessageLocationResult {
+        var failure: MessageReadFailure? = null
         for (attempt in 0..CONTEXT_RETRY_DELAYS_MS.size) {
             if (locateTarget.value != resolving || !locationRequestIsLive(resolving.pendingRequestId)) {
                 return MessageLocationResult.Missing
@@ -3970,13 +3989,14 @@ class ChatViewModel(
                     }
                 }
                 MessageContextLoadResult.Unavailable -> return MessageLocationResult.Missing
-                MessageContextLoadResult.Busy, MessageContextLoadResult.Stale, is MessageContextLoadResult.Failed -> Unit
+                is MessageContextLoadResult.Failed -> failure = outcome.error.asMessageReadFailure()
+                MessageContextLoadResult.Busy, MessageContextLoadResult.Stale -> Unit
             }
             if (!locationRequestIsLive(resolving.pendingRequestId)) return MessageLocationResult.Missing
             val backoff = CONTEXT_RETRY_DELAYS_MS.getOrNull(attempt) ?: break
             delay(backoff)
         }
-        return MessageLocationResult.RetryExhausted
+        return MessageLocationResult.RetryExhausted(failure)
     }
 
     private fun locationRequestIsLive(requestId: String?): Boolean =
@@ -4209,8 +4229,8 @@ class ChatViewModel(
             }
             coldRetryObserver?.cancel()
             coldRetryObserver = uiScope.launch {
-                combine(store.state, detailLoadFailed, mutableSessionNotFound) { window, detailFailed, notFound ->
-                    Triple(window, detailFailed, notFound)
+                combine(store.state, detailReadFailure, mutableSessionNotFound) { window, detailFailure, notFound ->
+                    Triple(window, detailFailure != null, notFound)
                 }
                     .collect { (window, detailFailed, notFound) ->
                         updateColdOpenAutoRetry(store, window, detailFailed, notFound)
@@ -4516,15 +4536,23 @@ class ChatViewModel(
         }
     }
 
-    internal fun retryConnection(kind: ChatConnectionKind) {
+    internal fun retryConnection(kind: ChatConnectionKind, failedPage: ChatPageLoadError? = null) {
+        if (mutableManualHistoryRetry.value) return
         if (kind == ChatConnectionKind.SERVER || kind == ChatConnectionKind.AUTH) {
             sseEngine.requestReconnect(SseSubscriptionKey.Global)
         }
-        retry()
+        if (failedPage == null) {
+            retry()
+        } else {
+            // One card, but its action still reissues the actual page that failed.
+            retryPageLoad(failedPage)
+            sseEngine.requestReconnect(subscriptionKey)
+        }
     }
 
     /** Initial-load error state → try again immediately and reset automatic backoff (OPT-27). */
     fun retry() {
+        if (!mutableManualHistoryRetry.compareAndSet(expect = false, update = true)) return
         coldRetryJob?.cancel()
         coldRetryJob = null
         coldRetryAttempt = 0
@@ -4532,8 +4560,12 @@ class ChatViewModel(
         clearTailSyncRetry()
         sseEngine.requestReconnect(subscriptionKey)
         scope.launch {
-            loadDetail()
-            windowStore.value?.let { store -> runCatching { store.syncTail(ensureAfterCurrent = true) } }
+            try {
+                loadDetail()
+                windowStore.value?.syncTail(ensureAfterCurrent = true)
+            } finally {
+                mutableManualHistoryRetry.value = false
+            }
         }
     }
 
@@ -4555,7 +4587,7 @@ class ChatViewModel(
             return
         }
         val syncSettled = window.syncGeneration > 0 && !window.isSyncingTail
-        val isColdFailed = window.messages.isEmpty() && syncSettled && (window.warning != null || detailFailed)
+        val isColdFailed = window.messages.isEmpty() && window.epoch == null && syncSettled && (window.warning != null || detailFailed)
         if (!isColdFailed) {
             if (!window.isSyncingTail) {
                 // Settled without cold-open failure (or rows arrived): clear backoff.
@@ -4583,7 +4615,7 @@ class ChatViewModel(
             }
             // If the retry settled back into cold-open failure, arm the next step.
             val current = store.state.value
-            updateColdOpenAutoRetry(store, current, detailLoadFailed.value)
+            updateColdOpenAutoRetry(store, current, detailReadFailure.value != null)
         }
     }
 
@@ -4805,7 +4837,7 @@ class ChatViewModel(
             }
             newerJob = null
             when (outcome) {
-                is NewerLoadOutcome.Failed -> notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.NEWER))
+                is NewerLoadOutcome.Failed -> notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.NEWER, cause = outcome.error.asMessageReadFailure()))
                 is NewerLoadOutcome.Loaded, is NewerLoadOutcome.CaughtUp -> clearPageLoadError(ChatPageLoadError.Kind.NEWER)
                 is NewerLoadOutcome.Stopped -> Unit
             }
@@ -4898,7 +4930,7 @@ class ChatViewModel(
             // re-issues it; a page that lands retires the notice.
             when {
                 mutableHistoryPaging.value.phase == ChatHistoryPagingState.Phase.Failed ->
-                    notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.OLDER))
+                    notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.OLDER, cause = (outcome as? OlderLoadOutcome.Failed)?.error?.asMessageReadFailure()))
                 outcome is OlderLoadOutcome.Applied -> clearPageLoadError(ChatPageLoadError.Kind.OLDER)
             }
             // Tail sync may have completed while olderJob blocked observer
@@ -5021,16 +5053,16 @@ class ChatViewModel(
     private suspend fun loadDetail() {
         try {
             recheckSessionDetail()
-            detailLoadFailed.value = false
+            detailReadFailure.value = null
             mutableSessionNotFound.value = false
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             if (error is ApiError && error.status == 404) {
-                detailLoadFailed.value = false
+                detailReadFailure.value = null
                 mutableSessionNotFound.value = true
             } else {
-                detailLoadFailed.value = true
+                detailReadFailure.value = error.asMessageReadFailure()
             }
         }
     }
@@ -10096,7 +10128,7 @@ class ChatViewModel(
             detail = values[1] as Session?,
             summary = values[2] as SessionSummary?,
             machines = values[3] as List<Machine>,
-            detailLoadFailed = values[4] as Boolean,
+            detailReadFailure = values[4] as MessageReadFailure?,
             dshHistoricalForkSuppressed = values[5] as Boolean,
             permissionOverrides = values[6] as Map<String, PermissionRowOverride>,
             cursorChatOnDisk = (values[7] as? CursorChatStoreProbe.Loaded)?.onDisk,
@@ -10245,8 +10277,6 @@ class ChatViewModel(
         prunePermissionOverrides(agentState, inputs.permissionOverrides)
 
         val isEmpty = visibleBlocks.isEmpty()
-        // syncGeneration 0 = no tail sync has even begun (the moment between
-        // open and syncTail) — still "loading", never a flash of empty state.
         val syncSettled = !window.isSyncingTail && window.syncGeneration > 0
         // The load failed and nothing has been read into the window (web
         // `getMessageWindowLoadStatus`'s `failed` / `retrying` pair). The
@@ -10256,7 +10286,14 @@ class ChatViewModel(
         // blank.
         val coldLoadFailed = window.loadFailed ||
             window.warning != null ||
-            (inputs.detailLoadFailed && window.syncGeneration > 0)
+            (inputs.detailReadFailure != null && window.syncGeneration > 0)
+        // An authoritative empty page is still a snapshot. Background refreshes
+        // must not switch the already-open empty conversation back to skeleton.
+        // A first page that failed never delivered an epoch; a later REST retry of the
+        // detail failure keeps the cold semantics. A settled empty page (an epoch
+        // arrived, even with no rows) is a snapshot: background refreshes must not
+        // flip the already-open empty conversation back to skeleton or failure.
+        val showColdState = isEmpty && (window.epoch == null || coldLoadFailed)
         val flavor = inputs.detail?.metadata?.flavor ?: inputs.summary?.metadata?.flavor
         // Composer-strip context readout rides the session-level usage
         // projection; the window falls back to a flavor/model estimate when
@@ -10294,14 +10331,17 @@ class ChatViewModel(
             // the skeleton is the first page's alone (web `showSkeleton` is
             // `loadStatus === 'loading'`, and a failed-then-retrying window
             // reads `retrying`).
-            isInitialLoading = isEmpty && !syncSettled && !coldLoadFailed,
-            loadFailed = isEmpty && syncSettled && coldLoadFailed,
-            loadRetrying = isEmpty && window.isSyncingTail && coldLoadFailed,
+            isInitialLoading = showColdState && !syncSettled && !coldLoadFailed,
+            // Web `loadStatus`: settled failure is the notice; the automatic retry's
+            // running word replaces it for as long as that attempt is out.
+            loadFailed = showColdState && coldLoadFailed && !window.isSyncingTail,
+            loadRetrying = showColdState && window.isSyncingTail && coldLoadFailed,
             // With rows on screen the failure is a card over them (web `messages-load-failed`), and it stands
             // while the retry that follows it is out: `loadFailed` is what survives the attempt clearing the
             // warning.
-            tailLoadFailed = !isEmpty && window.loadFailed,
+            tailLoadFailed = !showColdState && window.loadFailed,
             warning = window.warning,
+            messageReadFailure = window.tailFailure ?: inputs.detailReadFailure.takeIf { showColdState && !window.loadFailed },
             // Web `pageLoadError` over the thread: the locate's own exhausted
             // context read is said first — it is the reader's current action —
             // and a history page's failure behind it.
@@ -10340,6 +10380,7 @@ class ChatViewModel(
                 kind = ChatPageLoadError.Kind.CONTEXT,
                 targetMessageId = failed.target.messageId,
                 locateVersion = failed.version,
+                cause = failed.cause,
             )
         }
         return inputs.pageLoadError

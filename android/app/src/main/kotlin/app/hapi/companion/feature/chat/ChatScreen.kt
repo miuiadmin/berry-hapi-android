@@ -1,5 +1,7 @@
 package app.hapi.companion.feature.chat
 
+import app.hapi.protocol.window.MessageReadFailure
+
 import android.Manifest
 
 import android.text.format.DateFormat
@@ -451,6 +453,9 @@ internal fun ChatScreen(
     val sessionNotFound by viewModel.sessionNotFound.collectAsState()
     val reconnecting by viewModel.reconnecting.collectAsState()
     val sessionOutage by viewModel.sessionOutageNotice.collectAsState()
+    val hubOutage by viewModel.hubOutageNotice.collectAsState()
+    val manualHistoryRetry by viewModel.manualHistoryRetry.collectAsState()
+    val pendingPanelRequest by viewModel.pendingPanelRequest.collectAsState()
     val connectionRecovering by viewModel.connectionRecovering.collectAsState()
     val globalConnectionNotice by viewModel.globalConnectionNotice.collectAsState()
     val isOffline = globalConnectionNotice is GlobalConnectionNotice.Offline
@@ -502,6 +507,7 @@ internal fun ChatScreen(
         global = globalConnectionNotice,
         session = sessionOutage,
         sessionKnownStopped = sessionStatusKnown && !state.header.active && !reopenPending,
+        hubOutage = hubOutage,
     )
     // A `GET /api/sessions/:id` is out over this session (web `useSession`'s `isFetching`).
     val inactiveChecking by viewModel.inactiveChecking.collectAsState()
@@ -570,6 +576,12 @@ internal fun ChatScreen(
     // works, sends scheduled ahead — opens over the conversation from its right
     // edge. Closed every time the session is opened.
     var pendingOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(pendingPanelRequest) {
+        if (pendingPanelRequest > 0) {
+            pendingOpen = true
+            outlineSheetOpen = false
+        }
+    }
     LaunchedEffect(locationVersion, asyncTarget, locatingMessage) {
         // Same-session ledger picks can arrive while a saved overlay hides the
         // transcript or the async-question panel that needs to take the target.
@@ -1491,16 +1503,15 @@ internal fun ChatScreen(
                 val showWaitingWithHistoryNotice = threadWaiting != null && !terminalShowing
                 val windowFailure = loadFailed || state.tailLoadFailed
                 val rawWindowWarning = state.warning?.takeUnless { it == CONTEXT_TARGET_UNAVAILABLE_WARNING }
-                // A tail retry clears the warning before the failure flag. Carry its
-                // diagnostic through that attempt so it does not pop back under the card.
-                var previousFailedWarning by remember(state.sessionId) { mutableStateOf<String?>(null) }
-                val failedWarning = rawWindowWarning ?: previousFailedWarning.takeIf { windowFailure && state.isSyncingTail }
-                SideEffect {
-                    previousFailedWarning = failedWarning.takeIf { windowFailure }
+                // The failed window carries its structured cause even when retry has cleared the copy.
+                val connectionCoversWindowFailure = windowFailure && if (state.messageReadFailure != null) {
+                    connectionCoversReadFailure(state.messageReadFailure, connectionCard)
+                } else {
+                    chatWindowFailureCoveredByConnection(rawWindowWarning, connectionCard)
                 }
-                val connectionCoversWindowFailure = windowFailure &&
-                    chatWindowFailureCoveredByConnection(failedWarning, connectionCard)
                 val pageLoadError = state.pageLoadError
+                val coveredPageFailure = pageLoadError?.takeIf { connectionCoversReadFailure(it.cause, connectionCard) }
+                val tailRetrying = manualHistoryRetry || state.isSyncingTail
                 // Older pages already have one inline action at the leading history item.
                 val scopedPageFailure = pageLoadError?.takeIf {
                     it.kind != ChatPageLoadError.Kind.OLDER && !state.isLoadingOlder && !locatingMessage && !terminalShowing
@@ -1517,7 +1528,11 @@ internal fun ChatScreen(
                 // A missing session only shows its own not-found state.
                 if (!sessionNotFound) Column(Modifier.onSizeChanged { noticesHeight = it.height }) {
                     connectionCard?.let { notice ->
-                        ChatConnectionCard(notice, onRetry = { viewModel.retryConnection(notice.kind) })
+                        ChatConnectionCard(
+                            notice,
+                            retrying = tailRetrying || state.isLoadingOlder || locatingMessage,
+                            onRetry = { viewModel.retryConnection(notice.kind, coveredPageFailure) },
+                        )
                     }
                     // Metadata-driven via SSE, visible even while the transcript is
                     // still loading (#873).
@@ -1605,7 +1620,7 @@ internal fun ChatScreen(
                         locatingMessage && !terminalShowing ->
                             ChatInlineLoadingNotice(R.string.chat_search_locating, "chat-search-locating")
                         scopedPageFailure == null && showWaitingWithHistoryNotice && loadFailed && !connectionCoversWindowFailure ->
-                            DegradedBanner(R.string.chat_outbox_history_load_failed, viewModel::retry)
+                            DegradedBanner(R.string.chat_outbox_history_load_failed, viewModel::retry, retrying = tailRetrying)
                     }
                     // Web `SessionChat.tsx`'s branch banner links back to the source session.
                     state.header.branchSource?.let { source ->
@@ -1613,14 +1628,14 @@ internal fun ChatScreen(
                     }
                     if (!locatingMessage && !terminalShowing) {
                         when {
-                            scopedPageFailure != null -> DegradedBanner(
+                            scopedPageFailure != null && scopedPageFailure != coveredPageFailure -> DegradedBanner(
                                 pageLoadErrorLabelRes(scopedPageFailure.kind),
                                 onRetry = { viewModel.retryPageLoad(scopedPageFailure) },
                             )
                             !loadFailed && windowWarning != null && !connectionCoversWindowFailure ->
-                                DegradedBanner(localizedWindowWarningRes(windowWarning), viewModel::retry)
+                                DegradedBanner(localizedWindowWarningRes(windowWarning), viewModel::retry, retrying = tailRetrying)
                             !loadFailed && state.tailLoadFailed && !connectionCoversWindowFailure ->
-                                DegradedBanner(R.string.chat_load_latest_failed, viewModel::retry)
+                                DegradedBanner(R.string.chat_load_latest_failed, viewModel::retry, retrying = tailRetrying)
                         }
                     }
                 }
@@ -1640,7 +1655,7 @@ internal fun ChatScreen(
                                 onOpenWaitingActions = openWaitingActions,
                             )
                             loadFailed && threadWaiting == null && !terminalShowing -> if (!connectionCoversWindowFailure && scopedPageFailure == null) {
-                                LoadFailed(retrying = state.loadRetrying, onRetry = viewModel::retry)
+                                LoadFailed(retrying = state.loadRetrying || manualHistoryRetry, onRetry = viewModel::retry)
                             }
                             // Web parity: the visible agent terminal REPLACES the
                             // transcript (web hides the thread with display:none);
@@ -1665,6 +1680,7 @@ internal fun ChatScreen(
                                 onLayout = viewModel::historyLaidOut,
                                 foreground = foreground, onTailDisplayed = viewModel::markDisplayed,
                                 higherPriorityNotice = connectionCard != null || locatingMessage,
+                                connectionCoversOlderFailure = coveredPageFailure?.kind == ChatPageLoadError.Kind.OLDER,
                                 onRetryHistory = viewModel::loadOlder,
                                 onJumpToLatest = viewModel::jumpToLatest,
                                 onLoadNewer = viewModel::loadNewer,
@@ -2961,6 +2977,19 @@ private fun searchMatchPositionLabel(matches: InSessionMatches): String {
     return stringResource(R.string.chat_search_matches_labels, current, total)
 }
 
+internal fun connectionCoversReadFailure(cause: MessageReadFailure?, connection: ChatConnectionNotice?): Boolean {
+    if (connection == null || cause == null) return false
+    if (connection.kind == ChatConnectionKind.AUTH) {
+        return cause == MessageReadFailure.Http(401) && connection.failure?.httpCode == 401
+    }
+    val code = connection.failure?.httpCode
+    return when (cause) {
+        MessageReadFailure.Timeout, MessageReadFailure.Transport -> code == null
+        is MessageReadFailure.Http -> cause.status in 500..599 && cause.status == code
+        MessageReadFailure.Other -> false
+    }
+}
+
 internal fun chatWindowFailureCoveredByConnection(warning: String?, connection: ChatConnectionNotice?): Boolean {
     if (warning == null || connection?.isTransportOutage != true) return false
     val connectionCode = connection.failure?.httpCode
@@ -2985,7 +3014,7 @@ internal fun localizedWindowWarningRes(rawWarning: String): Int {
     return when {
         "merged tool call" in lower -> R.string.chat_warning_refresh_tool_failed
         "older messages" in lower || "history cursor" in lower -> R.string.chat_warning_older_load_failed
-        "timed out" in lower || "timeout" in lower -> R.string.chat_warning_sync_timeout
+        "timed out" in lower || "timeout" in lower || lower.startsWith("no answer from the hub within ") -> R.string.chat_warning_sync_timeout
         "unable to resolve" in lower ||
             "connection abort" in lower ||
             "connection reset" in lower ||
@@ -3012,7 +3041,7 @@ private fun pageLoadErrorLabelRes(kind: ChatPageLoadError.Kind): Int = when (kin
 }
 
 @Composable
-private fun DegradedBanner(@androidx.annotation.StringRes warningRes: Int, onRetry: () -> Unit) {
+internal fun DegradedBanner(@androidx.annotation.StringRes warningRes: Int, onRetry: () -> Unit, retrying: Boolean = false) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -3028,7 +3057,9 @@ private fun DegradedBanner(@androidx.annotation.StringRes warningRes: Int, onRet
                     .weight(1f)
                     .padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
             )
-            TextButton(onClick = onRetry) { Text(stringResource(R.string.chat_retry)) }
+            TextButton(onClick = onRetry, enabled = !retrying) {
+                Text(stringResource(if (retrying) R.string.chat_retrying else R.string.chat_retry))
+            }
         }
     }
 }

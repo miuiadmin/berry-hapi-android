@@ -965,6 +965,7 @@
     <string name="chat_send_error_fallback" formatted="false">Не удалось отправить сообщение. Отредактируйте и попробуйте ещё раз.</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">Готово к вводу</string>
+    <string name="toast_reply_title">Ответ в чате %1$s</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s ожидает в %2$s</string>
     <!-- web `toast.scheduledNotSent.title` -->

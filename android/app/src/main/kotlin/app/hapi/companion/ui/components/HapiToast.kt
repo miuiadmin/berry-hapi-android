@@ -1,6 +1,8 @@
 package app.hapi.companion.ui.components
 
+import android.os.Build
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.animate
@@ -12,6 +14,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,12 +45,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,11 +63,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -73,11 +86,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapiTokens
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -96,15 +113,25 @@ private val ToastMaxWidth = 384.dp
 private val ToastLiftAway = 32.dp
 private val ToastPullOpen = 44.dp
 private const val MaxWaitingToasts = 8
+private const val MaxReviewToasts = 16
+private const val MaxOverflowSources = 4
+private const val KeyboardAttentionMs = 30_000L
+private const val TouchExplorationTimeoutMs = 20_000L
+private const val MaxRecommendedTimeoutMs = 120_000L
 
 class HapiToastAction(val label: String, val onClick: () -> Unit)
+
+/** Durable source of alerts after the bounded per-notice details are full. */
+class HapiToastOverflowSource(val scopeKey: String, val onOpen: () -> Unit)
 
 enum class HapiToastPriority { Routine, Normal, Actionable }
 
 enum class HapiToastGlyph { Message, Attention, Completed }
 
 /**
- * A key replaces the same notice in place and resets its duration. Null duration is persistent.
+ * A key groups copies of the **same** notice / action destination, including inside recovery.
+ * Replacement resets a normal notice's duration. An actionable keeps its turn, so repeated
+ * updates to one notice cannot prevent the next actionable from appearing. Null means persistent.
  * [onOpen] is for a conversation destination and enables the handle and downward gesture.
  * [onClick] retains the existing local notice tap-to-close behavior (including the stop notice).
  * The optional inline action normally closes first; the stop action updates its notice in place.
@@ -121,6 +148,7 @@ class HapiToastWords(
     val dismissOnTap: Boolean = true,
     val onClick: () -> Unit = {},
     val glyph: HapiToastGlyph? = null,
+    val overflowSource: HapiToastOverflowSource? = null,
 )
 
 class HapiToastUp(val id: String, val words: HapiToastWords)
@@ -144,7 +172,7 @@ fun interface HapiToastTimer {
     }
 }
 
-/** One visible card and a bounded waiting queue. Only the visible card is timed. */
+/** One visible slot, a bounded priority queue, and a separate user-controlled recovery surface. */
 @Stable
 class HapiToastHostState(
     private val timer: HapiToastTimer = HapiToastTimer.Main,
@@ -155,77 +183,203 @@ class HapiToastHostState(
     private val waiting = mutableListOf<HapiToastUp>()
     private var activeTimer: Timer? = null
     private var remainingMs: Long? = null
+    private var recommendedMs: Long? = null
+    private var recommend: (HapiToastWords) -> Long? = { it.durationMs }
+    private var foreground = true
+    private var keyboardFocused = false
+    private var keyboardBudgetMs = KeyboardAttentionMs
     private var touched: HapiToastUp? = null
     private var replacement: HapiToastUp? = null
     private var hideOnRelease = false
 
-    private class Timer(val startedMs: Long, var cancel: () -> Unit = {})
+    private class Timer(val startedMs: Long, val attention: Boolean, var cancel: () -> Unit = {})
+
+    internal class OverflowGroup(val source: HapiToastOverflowSource?, val count: Int)
 
     private var visible by mutableStateOf<HapiToastUp?>(null)
     internal val current: HapiToastUp? get() = visible
     val toasts: List<HapiToastUp> get() = listOfNotNull(current)
+
+    // The stop notice should neither occupy an actionable slot nor be an overflow eviction victim.
+    internal var parked by mutableStateOf<HapiToastUp?>(null)
+        private set
+    private val recovery = mutableStateListOf<HapiToastUp>()
+    internal val reviewNotices: List<HapiToastUp> get() = recovery.toList()
+    private val overflow = mutableStateListOf<OverflowGroup>()
+    internal val overflowGroups: List<OverflowGroup> get() = overflow.toList()
+    internal var reviewing by mutableStateOf(false)
+        private set
+    internal val canReview: Boolean get() = parked != null || recovery.isNotEmpty() || overflow.isNotEmpty()
 
     fun show(words: HapiToastWords): String = synchronized(lock) {
         val id = words.key?.let { "named:$it" } ?: "toast-${++nextId}"
         val incoming = HapiToastUp(id, words)
         val active = visible
         val pendingIndex = waiting.indexOfFirst { it.id == id }
+        val recoveryIndex = recovery.indexOfFirst { it.id == id }
         when {
-            active == null -> activate(incoming)
-            active.id == id -> if (touched === active) replacement = incoming else activate(incoming)
-            pendingIndex >= 0 -> waiting[pendingIndex] = incoming
-            else -> {
-                waiting += incoming
-                if (waiting.size > MaxWaitingToasts) {
-                    // Keep the newest information at each priority (especially permission/input/failures).
-                    waiting.remove(waiting.minBy { it.words.priority })
-                }
-                showActionableOverRoutine()
+            active?.id == id -> if (touched === active) replacement = incoming else replace(active, incoming)
+            parked?.id == id -> parked = incoming
+            recoveryIndex >= 0 -> recovery[recoveryIndex] = incoming
+            active != null && words.durationMs == null && words.priority != HapiToastPriority.Actionable -> {
+                if (pendingIndex >= 0) waiting.removeAt(pendingIndex)
+                park(incoming)
             }
+            pendingIndex >= 0 -> waiting[pendingIndex] = incoming
+            active == null -> activate(incoming)
+            else -> enqueue(incoming)
         }
+        preemptForActionable()
         id
     }
 
-    private fun showActionableOverRoutine() {
-        if (touched == null && visible?.words?.priority == HapiToastPriority.Routine &&
-            waiting.any { it.words.priority == HapiToastPriority.Actionable }
-        ) promote()
+    private fun enqueue(toast: HapiToastUp) {
+        waiting += toast
+        if (waiting.size <= MaxWaitingToasts) return
+        // Prefer dropping routine/normal transients. When only actionables are queued, retain
+        // their FIFO order and move the newcomer to Review; continuous arrivals cannot displace
+        // notices that have been waiting their turn. Never silently evict a persistent notice.
+        val drop = waiting.filter { it.words.priority != HapiToastPriority.Actionable }
+            .minWithOrNull(compareBy<HapiToastUp> { it.words.durationMs == null }.thenBy { it.words.priority }) ?: toast
+        waiting.remove(drop)
+        if (drop.words.priority == HapiToastPriority.Actionable || drop.words.durationMs == null) recover(drop)
     }
 
-    private fun activate(toast: HapiToastUp?) {
-        activeTimer?.cancel?.invoke()
-        activeTimer = null
+    private fun recover(toast: HapiToastUp) {
+        recovery.add(0, toast)
+        if (recovery.size <= MaxReviewToasts) return
+        val older = recovery.removeAt(recovery.lastIndex)
+        val source = older.words.overflowSource?.takeIf { candidate ->
+            overflow.count { it.source != null } < MaxOverflowSources || overflow.any { it.source?.scopeKey == candidate.scopeKey }
+        }
+        val index = overflow.indexOfFirst { it.source?.scopeKey == source?.scopeKey }
+        if (index < 0) {
+            overflow += OverflowGroup(source, 1)
+        } else {
+            val count = overflow[index].count
+            overflow[index] = OverflowGroup(source, if (count == Int.MAX_VALUE) count else count + 1)
+        }
+    }
+
+    private fun park(toast: HapiToastUp) {
+        parked?.let(::recover)
+        parked = toast
+    }
+
+    private fun preemptForActionable(): Boolean {
+        val active = visible ?: return false
+        if (!foreground || touched != null || (keyboardFocused && keyboardBudgetMs > 0L)) return false
+        if (active.words.durationMs != null && active.words.priority != HapiToastPriority.Routine) return false
+        val index = waiting.indexOfFirst { it.words.priority == HapiToastPriority.Actionable }
+        if (index < 0) return false
+        if (active.words.durationMs == null) park(active)
+        activate(waiting.removeAt(index))
+        return true
+    }
+
+    private fun replace(previous: HapiToastUp, next: HapiToastUp) {
+        val keepTurn = previous.words.durationMs != null && next.words.durationMs != null &&
+            ((previous.words.priority == HapiToastPriority.Actionable && next.words.priority == HapiToastPriority.Actionable) ||
+                waiting.any { it.words.priority == HapiToastPriority.Actionable })
+        activate(next, keepTurn = keepTurn)
+    }
+
+    private fun activate(toast: HapiToastUp?, keepTurn: Boolean = false) {
+        stopTimer()
         touched = null
         replacement = null
         hideOnRelease = false
+        keyboardFocused = false
+        if (!keepTurn) {
+            keyboardBudgetMs = KeyboardAttentionMs
+            recommendedMs = toast?.words?.let(recommend)
+            remainingMs = recommendedMs
+        }
         visible = toast
-        remainingMs = toast?.words?.durationMs
-        startTimer()
+        schedule()
     }
 
-    private fun startTimer() {
-        val duration = remainingMs ?: return
-        val scheduled = Timer(nowMs())
+    private fun stopTimer() {
+        val scheduled = activeTimer ?: return
+        activeTimer = null
+        scheduled.cancel()
+        val elapsed = (nowMs() - scheduled.startedMs).coerceAtLeast(0L)
+        if (scheduled.attention) keyboardBudgetMs = (keyboardBudgetMs - elapsed).coerceAtLeast(0L)
+        else remainingMs = remainingMs?.minus(elapsed)?.coerceAtLeast(0L)
+    }
+
+    private fun schedule() {
+        if (!foreground || touched != null || activeTimer != null) return
+        val attention = keyboardFocused && keyboardBudgetMs > 0L
+        val duration = (if (attention) keyboardBudgetMs else remainingMs ?: return).coerceAtLeast(0L)
+        val scheduled = Timer(nowMs(), attention)
         activeTimer = scheduled
-        scheduled.cancel = timer.after(duration.coerceAtLeast(0L)) {
-            synchronized(lock) { if (activeTimer === scheduled) promote() }
+        scheduled.cancel = timer.after(duration) {
+            synchronized(lock) {
+                if (activeTimer !== scheduled) return@synchronized
+                activeTimer = null
+                if (attention) {
+                    keyboardBudgetMs = 0L
+                    resumeScheduling()
+                } else {
+                    // A modal recovery dialog can cover the strip; alerts which time out behind
+                    // it are still available in that dialog instead of expiring unseen.
+                    if (reviewing) visible?.takeIf { it.words.priority == HapiToastPriority.Actionable }?.let(::recover)
+                    promote()
+                }
+            }
         }
+    }
+
+    private fun resumeScheduling() {
+        if (!preemptForActionable()) schedule()
     }
 
     private fun promote() {
         val next = waiting.maxByOrNull { it.words.priority }
-        waiting.remove(next)
-        activate(next)
+        val paused = parked
+        if (paused != null && !reviewing && next?.words?.priority != HapiToastPriority.Actionable) {
+            parked = null
+            activate(paused)
+        } else {
+            waiting.remove(next)
+            activate(next)
+        }
+        preemptForActionable()
+    }
+
+    internal fun setForeground(value: Boolean) = synchronized(lock) {
+        if (foreground == value) return
+        foreground = value
+        if (value) resumeScheduling() else stopTimer()
+    }
+
+    internal fun setRecommendedTimeout(timeout: (HapiToastWords) -> Long?) = synchronized(lock) {
+        recommend = timeout
+        val current = visible ?: return
+        val updated = timeout(current.words) ?: return
+        val previous = recommendedMs ?: return
+        // Honour new accessibility settings without restarting elapsed time, and don't take away
+        // time that has already been promised when the user changes settings during a notice.
+        if (updated > previous) {
+            stopTimer()
+            recommendedMs = updated
+            remainingMs = remainingMs?.plus(updated - previous)
+            schedule()
+        }
+    }
+
+    internal fun setKeyboardFocus(toast: HapiToastUp, focused: Boolean) = synchronized(lock) {
+        if (visible !== toast || focused == keyboardFocused) return
+        stopTimer()
+        keyboardFocused = focused
+        resumeScheduling()
     }
 
     internal fun beginTouch(toast: HapiToastUp): Boolean = synchronized(lock) {
         if (visible !== toast || touched != null) return false
         touched = toast
-        activeTimer?.let { scheduled ->
-            activeTimer = null
-            scheduled.cancel()
-            remainingMs = remainingMs?.minus(nowMs() - scheduled.startedMs)
-        }
+        stopTimer()
         true
     }
 
@@ -235,10 +389,9 @@ class HapiToastHostState(
         val next = replacement
         when {
             hideOnRelease -> promote()
-            next != null -> activate(next)
-            else -> startTimer()
+            next != null -> replace(toast, next)
         }
-        showActionableOverRoutine()
+        resumeScheduling()
     }
 
     /** Only the card the user actually touched can open or execute an action. */
@@ -251,8 +404,34 @@ class HapiToastHostState(
         return true
     }
 
+    internal fun interactWithReview(toast: HapiToastUp, dismiss: Boolean, action: () -> Unit = {}): Boolean {
+        synchronized(lock) {
+            if (parked !== toast && toast !in recovery) return false
+            if (dismiss) {
+                if (parked === toast) parked = null else recovery.remove(toast)
+            }
+        }
+        action()
+        return true
+    }
+
+    internal fun setReviewOpen(open: Boolean) = synchronized(lock) {
+        reviewing = open && canReview
+        if (!reviewing && visible == null && parked != null) promote()
+    }
+
+    internal fun openOverflow(group: OverflowGroup): Boolean {
+        val open = synchronized(lock) { group.source?.takeIf { group in overflow }?.onOpen } ?: return false
+        open()
+        return true
+    }
+
+    internal fun clearOverflow(group: OverflowGroup) = synchronized(lock) { overflow.remove(group) }
+
     fun dismissId(id: String) = synchronized(lock) {
         waiting.removeAll { it.id == id }
+        recovery.removeAll { it.id == id }
+        if (parked?.id == id) parked = null
         if (visible?.id == id) promote()
     }
 
@@ -260,6 +439,9 @@ class HapiToastHostState(
 
     internal fun dismissMatching(deferWhileTouching: Boolean = false, matches: (String) -> Boolean) = synchronized(lock) {
         waiting.removeAll { it.words.key?.let(matches) == true }
+        recovery.removeAll { it.words.key?.let(matches) == true }
+        overflow.removeAll { it.source?.scopeKey?.let(matches) == true }
+        if (parked?.words?.key?.let(matches) == true) parked = null
         if (visible?.words?.key?.let(matches) == true) {
             if (deferWhileTouching && touched != null) hideOnRelease = true else promote()
         }
@@ -267,44 +449,216 @@ class HapiToastHostState(
 
     fun dismissAll() = synchronized(lock) {
         waiting.clear()
+        recovery.clear()
+        overflow.clear()
+        parked = null
+        reviewing = false
         activate(null)
     }
 }
 
 @Composable
 fun HapiToastHost(state: HapiToastHostState, modifier: Modifier = Modifier) {
+    ObserveToastAttention(state)
     val active = state.current
+    val canReview = state.canReview
     val reducedMotion = rememberReducedMotion()
-    // Keep one slot, even during the exit. A queued successor replaces the contents of the slot,
-    // rather than mounting its card beside a departing one.
-    val hostModifier = modifier
-        .fillMaxWidth()
-        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
-        .padding(top = 16.dp, start = 12.dp, end = 12.dp)
-    if (reducedMotion) {
-        if (active != null) key(active) {
-            FloatingToastCard(active, state, interactive = true, modifier = hostModifier)
-        }
-    } else {
-        AnimatedVisibility(
-            visible = active != null,
-            modifier = hostModifier,
-            enter = slideInVertically(
-                animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.80f, stiffness = 420f),
-                initialOffsetY = { -it - 48 },
-            ) + fadeIn(animationSpec = tween(160)),
-            exit = slideOutVertically(
-                animationSpec = tween(200, easing = FastOutLinearInEasing),
-                targetOffsetY = { -it - 48 },
-            ) + fadeOut(animationSpec = tween(160)),
-        ) {
-            var last by remember { mutableStateOf<HapiToastUp?>(null) }
-            if (active != null && active !== last) SideEffect { last = active }
-            val displayed = active ?: last
-            if (displayed != null) key(displayed) {
-                FloatingToastCard(displayed, state, interactive = active != null, modifier = Modifier.fillMaxWidth())
+    // A queued successor replaces the contents of this one animated slot. The review button
+    // is not another toast: it remains accessible under continuous actionable traffic.
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
+            .padding(top = 16.dp, start = 12.dp, end = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (reducedMotion) {
+            if (active != null) key(active) {
+                FloatingToastCard(active, state, interactive = true, modifier = Modifier.fillMaxWidth())
+            }
+        } else {
+            AnimatedVisibility(
+                visible = active != null,
+                modifier = Modifier.fillMaxWidth(),
+                enter = slideInVertically(
+                    animationSpec = BerrySurfaceSpec.iosOverlaySpring(dampingRatio = 0.80f, stiffness = 420f),
+                    initialOffsetY = { -it - 48 },
+                ) + fadeIn(animationSpec = tween(160)),
+                exit = slideOutVertically(
+                    animationSpec = tween(200, easing = FastOutLinearInEasing),
+                    targetOffsetY = { -it - 48 },
+                ) + fadeOut(animationSpec = tween(160)),
+            ) {
+                var last by remember { mutableStateOf<HapiToastUp?>(null) }
+                if (active != null && active !== last) SideEffect { last = active }
+                val displayed = active ?: last
+                if (displayed != null) key(displayed) {
+                    FloatingToastCard(displayed, state, interactive = active != null, modifier = Modifier.fillMaxWidth())
+                }
             }
         }
+        if (canReview) {
+            val tokens = MaterialTheme.hapiTokens
+            val surface = BerrySurfaceSpec.elevatedSurface(tokens)
+            Box(
+                Modifier
+                    .padding(top = if (active != null) 4.dp else 0.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(BerrySurfaceSpec.FloatingShape)
+                    .background(surface)
+                    .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), BerrySurfaceSpec.FloatingShape)
+                    .clickable(role = Role.Button) { state.setReviewOpen(true) }
+                    .testTag("toast-review")
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.toast_recovery_review),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = toastContrastInk(tokens.link, tokens.fg, surface, 4.5f),
+                )
+            }
+        }
+    }
+    if (state.reviewing) {
+        if (canReview) ToastReviewDialog(state)
+        else SideEffect { state.setReviewOpen(false) }
+    }
+}
+
+@Composable
+private fun ObserveToastAttention(state: HapiToastHostState) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    val accessibility = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    DisposableEffect(state, lifecycle, accessibility) {
+        fun updateTimeout() = state.setRecommendedTimeout { words ->
+            words.durationMs?.let { original ->
+                val platform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Every visible card exposes an accessibility dismiss action.
+                    val icons = if (words.glyph != null || words.onOpen != null) AccessibilityManager.FLAG_CONTENT_ICONS else 0
+                    accessibility?.getRecommendedTimeoutMillis(
+                        original.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                        AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS or icons,
+                    )?.toLong() ?: original
+                } else original
+                // Touch exploration is Android's supported screen-reader signal, not Compose
+                // focus. Ensure extra reading time even on pre-29 or a service with default timings.
+                val exploration = if (accessibility?.isTouchExplorationEnabled == true) TouchExplorationTimeoutMs else 0L
+                maxOf(original, exploration, platform.coerceAtMost(MaxRecommendedTimeoutMs))
+            }
+        }
+        val touchExploration = AccessibilityManager.TouchExplorationStateChangeListener { updateTimeout() }
+        val enabled = AccessibilityManager.AccessibilityStateChangeListener { updateTimeout() }
+        val observer = LifecycleEventObserver { _, _ ->
+            // Re-read Android's settings on resume, including timeout changes made while away.
+            updateTimeout()
+            state.setForeground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        }
+        updateTimeout()
+        state.setForeground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        lifecycle.addObserver(observer)
+        accessibility?.addTouchExplorationStateChangeListener(touchExploration)
+        accessibility?.addAccessibilityStateChangeListener(enabled)
+        onDispose {
+            state.setForeground(false)
+            lifecycle.removeObserver(observer)
+            accessibility?.removeTouchExplorationStateChangeListener(touchExploration)
+            accessibility?.removeAccessibilityStateChangeListener(enabled)
+            state.setRecommendedTimeout { it.durationMs }
+        }
+    }
+}
+
+@Composable
+private fun ToastReviewDialog(state: HapiToastHostState) {
+    val close = { state.setReviewOpen(false) }
+    HapiAlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(R.string.toast_recovery_review)) },
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                state.parked?.let { toast -> key(toast.id) { ToastReviewEntry(toast, state, close) } }
+                for (group in state.overflowGroups) key(group.source?.scopeKey) {
+                    Text(
+                        text = pluralStringResource(
+                            if (group.source != null) R.plurals.toast_recovery_more_from_source else R.plurals.toast_recovery_more,
+                            group.count, group.count,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (group.source != null) {
+                        ToastReviewButton(
+                            label = stringResource(R.string.toast_recovery_open_sessions),
+                            onClick = { if (state.openOverflow(group)) close() },
+                        )
+                    }
+                    ToastReviewButton(
+                        label = stringResource(R.string.toast_recovery_clear_reminder),
+                        primary = false,
+                        onClick = { state.clearOverflow(group) },
+                    )
+                }
+                for (toast in state.reviewNotices) key(toast.id) { ToastReviewEntry(toast, state, close) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ToastReviewEntry(toast: HapiToastUp, state: HapiToastHostState, close: () -> Unit) {
+    val words = toast.words
+    val tokens = MaterialTheme.hapiTokens
+    Column(
+        modifier = Modifier.fillMaxWidth().border(0.5.dp, tokens.divider, BerrySurfaceSpec.ControlShape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ToastWords(words.title, words.body, "toast-review-entry", Modifier.fillMaxWidth(), compact = false)
+        words.onOpen?.let { open ->
+            ToastReviewButton(
+                label = stringResource(R.string.floating_toast_open_chat),
+                onClick = { if (state.interactWithReview(toast, dismiss = true, open)) close() },
+                modifier = Modifier.testTag("toast-review-open"),
+            )
+        }
+        words.action?.let { action ->
+            ToastReviewButton(
+                label = action.label,
+                onClick = { if (state.interactWithReview(toast, words.actionDismisses, action.onClick)) close() },
+            )
+        }
+        ToastReviewButton(
+            label = stringResource(R.string.floating_toast_dismiss),
+            primary = false,
+            onClick = {
+                state.interactWithReview(toast, dismiss = true) {
+                    if (words.onOpen == null && words.dismissOnTap) words.onClick()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ToastReviewButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = true,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    val fill = if (primary) tokens.button else tokens.secondaryBg
+    Box(
+        modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clip(BerrySurfaceSpec.ControlShape)
+            .background(fill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = if (primary) tokens.buttonText else tokens.fg)
     }
 }
 
@@ -315,8 +669,10 @@ private fun FloatingToastCard(
     interactive: Boolean,
     modifier: Modifier,
 ) {
+    val cardFocus = remember { FocusRequester() }
     val words = toast.words
     val tokens = MaterialTheme.hapiTokens
+    val surface = BerrySurfaceSpec.elevatedSurface(tokens)
     val shape = BerrySurfaceSpec.FloatingShape
     val corner = BerrySurfaceSpec.FloatingCorner
     val haptics = rememberHapiHaptics()
@@ -395,12 +751,17 @@ private fun FloatingToastCard(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .then(gestures)
+                .then(if (interactive) {
+                    // The card/inline action share keyboard focus. TalkBack has its own virtual
+                    // focus, which is handled by Android's accessibility timeout above.
+                    Modifier.onFocusChanged { state.setKeyboardFocus(toast, it.hasFocus) }.focusGroup().focusRequester(cardFocus).focusable()
+                } else Modifier)
                 .offset { IntOffset(0, dragOffset.roundToInt()) }
                 .drawWithCache {
-                    softShadow(BerrySurfaceSpec.elevatedSurface(tokens), corner, BerrySurfaceSpec.shadowAmbient(tokens), 18.dp, 8.dp)
+                    softShadow(surface, corner, BerrySurfaceSpec.shadowAmbient(tokens), 18.dp, 8.dp)
                 }
                 .clip(shape)
-                .background(BerrySurfaceSpec.elevatedSurface(tokens), shape)
+                .background(surface, shape)
                 .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), shape)
                 .then(if (interactive && click != null) {
                     Modifier.clickable(
@@ -431,19 +792,23 @@ private fun FloatingToastCard(
                                 HapiToastGlyph.Completed -> HapiIcons.Check
                             },
                             contentDescription = null,
-                            tint = if (glyph == HapiToastGlyph.Attention) tokens.badgeWarningText else tokens.hint,
+                            tint = toastContrastInk(
+                                if (glyph == HapiToastGlyph.Attention) tokens.badgeWarningText else tokens.hint,
+                                tokens.fg, surface, 3f,
+                            ),
                             modifier = Modifier.padding(top = 13.dp).size(18.dp),
                         )
                     }
                     ToastWords(words.title, words.body, "toast", Modifier.weight(1f), compact = true)
                     words.action?.takeIf { interactive }?.let { action ->
-                        ToastWord(action.label, { state.interact(toast, words.actionDismisses, action.onClick) }, tokens.link, tokens.subtleBg, "toast")
+                        val ink = toastContrastInk(tokens.link, tokens.fg, tokens.subtleBg.compositeOver(surface), 4.5f)
+                        ToastWord(action.label, { state.interact(toast, words.actionDismisses, action.onClick) }, ink, tokens.subtleBg, "toast")
                     }
                 }
                 if (open != null) {
                     Box(
-                        Modifier.padding(bottom = 7.dp).size(width = 32.dp, height = 4.dp)
-                            .background(tokens.hint.copy(alpha = 0.8f), CircleShape)
+                        Modifier.padding(bottom = 7.dp).size(width = 30.dp, height = 3.dp)
+                            .background(toastContrastInk(tokens.hint, tokens.fg, surface, 3f), CircleShape)
                             .testTag("toast-handle"),
                     )
                 }
@@ -453,6 +818,13 @@ private fun FloatingToastCard(
 }
 
 private enum class ToastGesture { None, Dismiss, Open }
+
+internal fun toastContrastInk(preferred: Color, foreground: Color, surface: Color, minimumRatio: Float): Color {
+    val background = surface.luminance()
+    val ink = preferred.compositeOver(surface).luminance()
+    val ratio = (max(background, ink) + 0.05f) / (min(background, ink) + 0.05f)
+    return if (ratio >= minimumRatio) preferred else foreground
+}
 
 /** Legacy in-chat banner; it keeps its close mark, click behavior and inline action. */
 @Composable
@@ -526,7 +898,7 @@ private fun ToastWords(title: String, body: String, tag: String, modifier: Modif
             Text(
                 text = body,
                 style = HapiTypography.wholeLines(HapiTypography.caption),
-                color = tokens.hint,
+                color = toastContrastInk(tokens.hint, tokens.fg, BerrySurfaceSpec.elevatedSurface(tokens), 4.5f),
                 maxLines = if (compact) 3 else Int.MAX_VALUE,
                 overflow = if (compact) TextOverflow.Ellipsis else TextOverflow.Clip,
                 modifier = Modifier.testTag("$tag-body"),

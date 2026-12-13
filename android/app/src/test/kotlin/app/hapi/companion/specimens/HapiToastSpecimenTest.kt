@@ -14,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.ui.components.HapiToastHost
+import app.hapi.companion.ui.components.HapiToastAction
 import app.hapi.companion.ui.components.HapiToastGlyph
 import app.hapi.companion.ui.components.HapiToastHostState
+import app.hapi.companion.ui.components.HapiToastPriority
 import app.hapi.companion.ui.components.HapiToastTimer
 import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.Text
@@ -57,6 +59,20 @@ class HapiToastSpecimenTest {
     }
     @Test fun failedDark() = capture("toast-failed", SpecimenTheme.Dark) { state ->
         state.show(HapiToastWords(title = failed, body = "Failed to fetch"))
+    }
+
+    @Test fun recoveryLight() = capture("toast-recovery", SpecimenTheme.Light, ::showParkedStop)
+    @Test fun recoveryDark() = capture("toast-recovery", SpecimenTheme.Dark, ::showParkedStop)
+
+    private fun showParkedStop(state: HapiToastHostState) {
+        state.show(HapiToastWords(title = "Stopping", durationMs = null, action = HapiToastAction("Force stop") {}))
+        state.show(HapiToastWords(
+            title = "Permission request",
+            body = "Claude Code needs your approval in Android conversation.",
+            onOpen = {},
+            priority = HapiToastPriority.Actionable,
+            glyph = HapiToastGlyph.Attention,
+        ))
     }
 
     private fun capture(name: String, theme: SpecimenTheme, show: (HapiToastHostState) -> Unit) {

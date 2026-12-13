@@ -10,6 +10,7 @@ internal class TranscriptWindowKeys private constructor(private val ordered: Lis
 
     operator fun get(index: Int): String = ordered[index]
     fun getOrNull(index: Int): String? = ordered.getOrNull(index)
+    fun indexOf(key: String): Int = ordered.indexOf(key)
 
     internal companion object {
         fun of(owned: List<String>): TranscriptWindowKeys = TranscriptWindowKeys(owned)

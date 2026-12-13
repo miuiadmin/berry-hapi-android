@@ -17,6 +17,8 @@ import app.hapi.companion.feature.sessions.SessionExportFormatStore
 import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.feature.settings.isOwnerNamespace
 import app.hapi.companion.feature.telemetry.TelemetryService
+import app.hapi.companion.feature.toasts.HubNoticeSource
+import app.hapi.companion.feature.toasts.HubToasts
 import app.hapi.data.HubSession
 import app.hapi.data.clock.HubClock
 import app.hapi.data.auth.AuthEvents
@@ -57,7 +59,6 @@ import app.hapi.data.store.UsageQuotaStore
 import app.hapi.data.store.WindowSnapshots
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.HubSettings
-import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.TelemetryDeviceWire
 import app.hapi.protocol.wire.TelemetryLevel
 import app.hapi.protocol.wire.UpdateFeaturesRequest
@@ -82,11 +83,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -214,6 +212,8 @@ class HubGraph(
     val networkProfileMonitor: NetworkProfileMonitor = NetworkProfileMonitor()
 
     private val sseTransport: OkHttpSseTransport = OkHttpSseTransport()
+    private val noticeSource = HubNoticeSource()
+    internal val foregroundNotices = noticeSource.events
 
     /**
      * Shared WebSocket client for `/terminal` & agent-terminal Socket.IO
@@ -246,7 +246,10 @@ class HubGraph(
             }
         },
         // The pipe's heartbeats are the clock's samples while no REST read is in flight.
-        onHeartbeatTimestamp = { timestamp -> hubClock.observe(timestamp) },
+        onHeartbeatTimestamp = { key, timestamp ->
+            hubClock.observe(timestamp)
+            if (key == SseSubscriptionKey.Global) noticeSource.onHeartbeat(timestamp)
+        },
     )
 
     private val mutableLifecycleForeground = MutableStateFlow(true)
@@ -404,14 +407,14 @@ class HubGraph(
         scope = scope,
     )
 
-    private val mutableToasts = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 16)
+    internal fun noticeSessionSummary(sessionId: String) =
+        sessionStore.sessions.value.firstOrNull { it.id == sessionId }
 
-    /**
-     * Hub-pushed in-app toasts (never replayed, no id); collected by
-     * `AppToasts` into the app's strip of toasts, and touched they open the
-     * session they are about (web `handleToast` + `ToastContainer`).
-     */
-    val toasts: SharedFlow<SyncEvent.Toast> = mutableToasts.asSharedFlow()
+    internal fun resolveNoticeRequest(destination: HubToasts.Destination): String? = HubToasts.resolveRequest(
+        destination,
+        sessionStore.currentDetail(destination.sessionId),
+        noticeSessionSummary(destination.sessionId),
+    )
 
     /**
      * Global connection banner state (slice C-①): reconnecting/syncing notice
@@ -580,7 +583,9 @@ class HubGraph(
         machines = machineStore,
         scope = scope,
         messageWindows = messageWindows,
-        onToastEvent = { mutableToasts.tryEmit(it) },
+        onToastEvent = noticeSource::onToast,
+        onGlobalMessageReceived = noticeSource::onMessage,
+        onGlobalResume = noticeSource::onHandshake,
         onHandshakeEvent = visibilityReporter::onHandshake,
         onResyncEvent = connectionChrome::onResyncEvent,
         tasks = sessionTasks,
@@ -613,6 +618,7 @@ class HubGraph(
                 wentBackgroundAt != null && nowMs() - wentBackgroundAt > BACKGROUND_EVICT_THRESHOLD_MS
             }
         }
+        noticeSource.setForeground(foreground, hubClock.hubNowMs)
         mutableLifecycleForeground.value = foreground
         if (shouldEvict) {
             // After >30s in background/Doze, mobile NATs may have silently

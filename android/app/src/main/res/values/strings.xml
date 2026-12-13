@@ -973,6 +973,7 @@
     <string name="chat_send_error_fallback" formatted="false">Couldn\'t send your message. Edit and try again.</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">Ready for input</string>
+    <string name="toast_reply_title">Reply in %1$s</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s is waiting in %2$s</string>
     <!-- web `toast.scheduledNotSent.title` -->

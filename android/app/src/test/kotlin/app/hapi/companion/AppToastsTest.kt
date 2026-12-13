@@ -22,6 +22,8 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import app.hapi.companion.feature.sessions.ChatOpenTarget
+import app.hapi.companion.feature.toasts.HubNoticeEvent
 import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.LocalHapiToasts
 import app.hapi.companion.feature.sessions.LocalSessionActionFailures
@@ -82,23 +84,33 @@ class AppToastsTest {
     }
 
     @Test
-    fun `ready in the visible chat is suppressed but actionable prompts remain without navigating again`() {
-        val events = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 8)
-        val nav = mountHubToasts(events)
+    fun `ready in the visible chat is suppressed but actionable prompts locate without navigating again`() {
+        val events = MutableSharedFlow<HubNoticeEvent>(extraBufferCapacity = 8)
+        val opened = mutableListOf<Triple<String, ChatOpenTarget?, Boolean>>()
+        val nav = mountHubToasts(events) { sessionId, target, review -> opened += Triple(sessionId, target, review) }
         compose.runOnIdle { nav.navigateHubChat("https://hub.example", "s1") }
         val current = compose.runOnIdle { nav.currentBackStackEntry }
 
         emit(events, "Ready for input", "s1", "Codex is waiting in Alpha")
         compose.onNodeWithTag("toast").assertDoesNotExist()
-        emit(events, "Permission Request", "s1", "Bash: test")
+        emit(events, "Permission Request", "s1", "Bash: test", requestId = "Bash-1")
         compose.onNodeWithTag("toast").assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(current, nav.currentBackStackEntry) }
+        compose.runOnIdle {
+            assertEquals(current, nav.currentBackStackEntry)
+            assertEquals(listOf(Triple<String, ChatOpenTarget?, Boolean>("s1", ChatOpenTarget(pendingRequestId = "Bash-1"), false)), opened)
+        }
         compose.onNodeWithTag("toast").assertDoesNotExist()
+        emit(events, "Codex needs your input", "s1", "Choose a branch")
+        compose.onNodeWithTag("toast").performClick()
+        compose.runOnIdle {
+            assertEquals(current, nav.currentBackStackEntry)
+            assertEquals(Triple<String, ChatOpenTarget?, Boolean>("s1", null, true), opened.last())
+        }
     }
 
     @Test
     fun `dismissing never navigates and opening another chat binds it to the Hub`() {
-        val events = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 8)
+        val events = MutableSharedFlow<HubNoticeEvent>(extraBufferCapacity = 8)
         val nav = mountHubToasts(events)
         // A chat with the same ID on another Hub is not the notification's current chat.
         compose.runOnIdle { nav.navigateHubChat("https://other.example", "s1") }
@@ -123,10 +135,25 @@ class AppToastsTest {
     }
 
     @Test
-    fun `a queue drops ready when its chat becomes visible before the card`() {
-        val events = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 8)
+    fun `a settled assistant reply replaces ready and opens its source chat`() {
+        val events = MutableSharedFlow<HubNoticeEvent>(extraBufferCapacity = 8)
         val nav = mountHubToasts(events)
-        emit(events, "Task completed", "s-other", "Done")
+        emit(events, "Ready for input", "s1", "Codex is waiting in Alpha")
+        compose.runOnIdle { assertTrue(events.tryEmit(HubNoticeEvent.Reply("s1", "Fixed the build and ran checks."))) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Fixed the build and ran checks.").assertIsDisplayed()
+        compose.onNodeWithTag("toast").performClick()
+        compose.runOnIdle { assertEquals("s1", nav.currentBackStackEntry?.arguments?.getString("sessionId")) }
+        compose.runOnIdle { assertTrue(events.tryEmit(HubNoticeEvent.Reply("s1", "Visible in chat already."))) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("toast").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a queue drops ready when its chat becomes visible before the card`() {
+        val events = MutableSharedFlow<HubNoticeEvent>(extraBufferCapacity = 8)
+        val nav = mountHubToasts(events)
+        emit(events, "Paused task prompt was taken", "s-other", "The agent already took this prompt.")
         emit(events, "Ready for input", "s1", "Codex is waiting in Alpha")
         compose.runOnIdle { nav.navigateHubChat("https://hub.example", "s1") }
         compose.onNodeWithTag("toast").performTouchInput {
@@ -136,14 +163,17 @@ class AppToastsTest {
         compose.onNodeWithTag("toast").assertDoesNotExist()
     }
 
-    private fun mountHubToasts(events: MutableSharedFlow<SyncEvent.Toast>): NavHostController {
+    private fun mountHubToasts(
+        events: MutableSharedFlow<HubNoticeEvent>,
+        openCurrent: (String, ChatOpenTarget?, Boolean) -> Unit = { _, _, _ -> },
+    ): NavHostController {
         lateinit var navController: NavHostController
         compose.setContent {
             HapiTheme(darkTheme = false, dynamicColor = false) {
                 val nav = rememberNavController()
                 navController = nav
                 AppToasts(nav, hubGraph = null) {
-                    CollectHubToasts(nav, "https://hub.example", events, LocalHapiToasts.current)
+                    CollectHubToasts(nav, "https://hub.example", events, LocalHapiToasts.current, onOpenCurrentChat = openCurrent)
                     NavHost(nav, startDestination = Routes.HOME) {
                         composable(Routes.HOME) { Text("Home") }
                         composable(Routes.CHAT, arguments = chatNavArguments) { entry ->
@@ -158,9 +188,15 @@ class AppToastsTest {
         return navController
     }
 
-    private fun emit(events: MutableSharedFlow<SyncEvent.Toast>, title: String, sessionId: String, body: String) {
+    private fun emit(
+        events: MutableSharedFlow<HubNoticeEvent>,
+        title: String,
+        sessionId: String,
+        body: String,
+        requestId: String? = null,
+    ) {
         compose.runOnIdle {
-            assertTrue(events.tryEmit(SyncEvent.Toast(data = SyncEvent.Toast.Data(title, body, sessionId, ""))))
+            assertTrue(events.tryEmit(HubNoticeEvent.Toast(SyncEvent.Toast(data = SyncEvent.Toast.Data(title, body, sessionId, "", requestId)))))
         }
         compose.waitForIdle()
     }

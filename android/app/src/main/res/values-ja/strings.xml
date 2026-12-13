@@ -952,6 +952,7 @@
     <string name="chat_send_error_session_inactive">このセッションはアーカイブされています。メッセージを送信するには再開してください。</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">入力待ちです</string>
+    <string name="toast_reply_title">%1$s に新しい返信</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s が %2$s で待機中です</string>
     <!-- web `toast.scheduledNotSent.title` -->

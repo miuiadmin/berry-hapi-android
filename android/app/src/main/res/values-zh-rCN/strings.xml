@@ -968,6 +968,7 @@
     <string name="chat_send_error_fallback" formatted="false">消息未能发送。请修改后重试。</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">等待输入</string>
+    <string name="toast_reply_title">%1$s 有新回复</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s 正在 %2$s 等待你的输入</string>
     <!-- web `toast.scheduledNotSent.title` -->

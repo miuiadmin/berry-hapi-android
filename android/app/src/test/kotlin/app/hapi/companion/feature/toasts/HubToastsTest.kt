@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.toasts
 
-import app.hapi.companion.Routes
+import app.hapi.protocol.wire.PendingRequest
+import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SyncEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -8,76 +9,85 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
-/**
- * Where a touch on a toast the hub pushed goes (web `ToastContainer` click
- * semantics): session id wins over url; the only mappable web url is
- * `/sessions/<id>`; everything else is display-only.
- */
 class HubToastsTest {
-
     private fun toast(
         title: String = "Title",
         body: String = "Body",
         sessionId: String = "",
         url: String = "",
-    ): SyncEvent.Toast = SyncEvent.Toast(
-        data = SyncEvent.Toast.Data(title = title, body = body, sessionId = sessionId, url = url),
-    )
+        requestId: String? = null,
+    ) = SyncEvent.Toast(data = SyncEvent.Toast.Data(title, body, sessionId, url, requestId))
 
     @Test
-    fun `session id maps to the chat route and wins over url`() {
-        assertEquals(Routes.chat("s-1"), HubToasts.routeFor(toast(sessionId = "s-1")))
-        assertEquals(
-            Routes.chat("s-1"),
-            HubToasts.routeFor(toast(sessionId = "s-1", url = "/sessions/s-other")),
+    fun `payload ID wins and a matching Hub link supplies a decoded request ID`() {
+        fun permission(url: String, sessionId: String = "", requestId: String? = null) = HubToasts.destinationFor(
+            toast("Permission Request", sessionId = sessionId, url = url, requestId = requestId),
+            "https://hub.example",
         )
+        val link = "https://hub.example:443/sessions/s-2?pendingRequestId=req%2B2#frag"
+        assertEquals(HubToasts.Destination("s-2", "permission", "req+2"), permission(link))
+        assertEquals(HubToasts.Destination("s-2", "permission", "exact"), permission(link, requestId = "exact"))
+        assertEquals(HubToasts.Destination("other", "permission"), permission(link, sessionId = "other"))
+        assertEquals(HubToasts.Destination("s-2", "permission"), permission("/sessions/s-2/files?requestId=unrelated"))
+        assertEquals(HubToasts.Destination("s-2", "permission"), permission("/sessions/s-2?requestId=one&pendingRequestId=two"))
+        assertNull(permission("https://other.example/sessions/s-2?requestId=wrong"))
+        assertNull(permission("//hub.example/sessions/s-2"))
+        assertNull(permission("/sessions/"))
     }
 
     @Test
-    fun `web session urls map to chat with query fragment and sub-paths tolerated`() {
-        assertEquals(Routes.chat("s-2"), HubToasts.routeFor(toast(url = "/sessions/s-2")))
-        assertEquals(Routes.chat("s-3"), HubToasts.routeFor(toast(url = "/sessions/s-3?x=1#frag")))
-        assertEquals(Routes.chat("s-4"), HubToasts.routeFor(toast(url = "/sessions/s-4/files")))
+    fun `missing IDs use only a single matching pending request from a complete list`() {
+        val permission = HubToasts.Destination("s1", "permission")
+        val input = HubToasts.Destination("s1", "input")
+        val requests = listOf(PendingRequest("p1", "permission", "Bash", 100), PendingRequest("i1", "input", "AskUserQuestion", 90))
+        val summary = SessionSummary("s1", active = true, pendingRequestsCount = 2, pendingRequests = requests)
+        assertEquals("p1", HubToasts.resolveRequest(permission, null, summary))
+        assertEquals("i1", HubToasts.resolveRequest(input, null, summary))
+        val wrappedInput = summary.copy(pendingRequests = listOf(requests[0], PendingRequest("cur", "permission", "functions.CursorAskQuestion", 100)))
+        assertEquals("cur", HubToasts.resolveRequest(input, null, wrappedInput))
+        assertEquals("p1", HubToasts.resolveRequest(permission, null, wrappedInput))
+        assertNull(HubToasts.resolveRequest(permission, null, summary.copy(pendingRequestsCount = 7)))
+        assertNull(HubToasts.resolveRequest(permission, null, summary.copy(
+            pendingRequestsCount = 3,
+            pendingRequests = requests + PendingRequest("p2", "permission", "Edit", 101),
+        )))
+        assertNull(HubToasts.resolveRequest(permission, null, summary.copy(active = false)))
+        assertEquals("exact", HubToasts.resolveRequest(permission.copy(exactRequestId = "exact"), null, null))
     }
 
     @Test
-    fun `ordinary ready is hidden only in its own chat while prompts and results still surface`() {
+    fun `routine replies and ready group by session while real scheduled notifications stay visible`() {
         val policy = HubToasts.Policy()
-        val ready = toast(title = " Ready for input ", url = "/sessions/s-1?sidebar=hidden")
-        assertNull(policy.accept(ready, currentChatId = "s-1", nowMs = 0))
-        assertEquals(HubToasts.readyKey("s-1"), policy.accept(ready, "s-other", 1)?.key)
-        val expected = mapOf(
-            "Permission Request" to HubToasts.Kind.Permission,
-            "Codex needs your input" to HubToasts.Kind.Input,
-            "Task completed" to HubToasts.Kind.TaskCompleted,
-            "Task failed" to HubToasts.Kind.TaskFailed,
+        val ready = toast(title = " Ready for input ", url = "/sessions/s1?sidebar=hidden")
+        val reply = HubNoticeEvent.Reply("s1", "Finished with tests")
+        assertNull(policy.accept(ready, currentChatId = "s1", nowMs = 0))
+        assertNull(policy.acceptReply(reply, currentChatId = "s1", nowMs = 0))
+        val fallback = assertNotNull(policy.accept(ready, "s-other", 1))
+        assertEquals(fallback.key, policy.acceptReply(reply, "s-other", 2)?.key)
+        assertNull(policy.accept(ready, "s-other", 3))
+        assertNotEquals(fallback.key, policy.acceptReply(reply.copy(sessionId = "s-other"), null, 4)?.key)
+        assertEquals(fallback.key, policy.accept(ready, null, 12_002)?.key)
+        val scheduled = mapOf(
             "Scheduled message not sent" to HubToasts.Kind.ScheduledNotSent,
+            "Deleted task prompt was taken" to HubToasts.Kind.DeletedTaskPromptTaken,
             "Paused task prompt was taken" to HubToasts.Kind.PausedTaskPromptTaken,
         )
-        expected.forEach { (title, kind) ->
-            assertEquals(kind, policy.accept(toast(title = title, sessionId = "s-1"), "s-1", 2)?.kind)
+        scheduled.forEach { (title, kind) ->
+            assertEquals(kind, policy.accept(toast(title = title, sessionId = "s1"), "s1", 13_000)?.kind)
         }
     }
 
     @Test
-    fun `exact retransmits are deduplicated and grouped without hiding different prompts or chats`() {
+    fun `same-copy questions remain distinct when their real target IDs differ`() {
         val policy = HubToasts.Policy()
-        val first = toast(title = "Permission Request", body = "Bash: status", sessionId = "s-1")
-        val original = assertNotNull(policy.accept(first, null, 0))
-        assertNull(policy.accept(first.copy(data = first.data.copy(url = "/sessions/s-1")), null, 2_499))
-        assertEquals(original.key, policy.accept(first, null, 2_500)?.key)
-        assertNotEquals(original.key, policy.accept(first.copy(data = first.data.copy(body = "Read: source")), null, 2_501)?.key)
-        assertNotEquals(original.key, policy.accept(first.copy(data = first.data.copy(sessionId = "s-2")), null, 2_501)?.key)
-        val ready = toast(title = "Ready for input", body = "One", sessionId = "s-1")
-        assertEquals(policy.accept(ready, null, 3_000)?.key, policy.accept(ready.copy(data = ready.data.copy(body = "Two")), null, 3_100)?.key)
-    }
-
-    @Test
-    fun `unknown urls and empty payloads are display-only`() {
-        assertNull(HubToasts.routeFor(toast())) // no session id, no url
-        assertNull(HubToasts.routeFor(toast(url = "/settings/voice"))) // web-only route
-        assertNull(HubToasts.routeFor(toast(url = "https://example.com/sessions/s-9"))) // not a SPA path
-        assertNull(HubToasts.routeFor(toast(url = "/sessions/"))) // session id slot empty
-        assertNull(HubToasts.routeFor(toast(url = "/sessions"))) // not the sessions route
+        val first = toast(title = "Permission Request", body = "Bash: status", sessionId = "s1", requestId = "p1")
+        val original = assertNotNull(policy.accept(first, "s1", 0))
+        assertNull(policy.accept(first.copy(data = first.data.copy(body = "Updated copy")), "s1", 2_499))
+        assertEquals(original.key, policy.accept(first, "s1", 2_500)?.key)
+        assertNotEquals(original.key, policy.accept(first.copy(data = first.data.copy(requestId = "p2")), "s1", 2_501)?.key)
+        val unknown = first.copy(data = first.data.copy(requestId = null))
+        val inferred = assertNotNull(policy.accept(unknown, "s1", 2_502, resolveRequest = { "p3" }))
+        assertEquals("p3", inferred.destination?.exactRequestId)
+        assertNotEquals(original.key, inferred.key)
     }
 }

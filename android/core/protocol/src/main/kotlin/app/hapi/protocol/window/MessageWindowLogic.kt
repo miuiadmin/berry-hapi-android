@@ -448,6 +448,7 @@ object MessageWindowLogic {
             isLoadingMore = false,
             warning = null,
             loadFailed = false,
+            tailFailure = null,
             syncGeneration = previous.syncGeneration + 1,
             olderGeneration = previous.olderGeneration + 1,
         )
@@ -506,12 +507,16 @@ object MessageWindowLogic {
      * [MessageWindowState.loadFailed] — a warning failed the load, no warning
      * retried it successfully (rows and all).
      */
-    fun finishTailSync(previous: MessageWindowState, generation: Long, warning: String?): MessageWindowState =
-        if (previous.syncGeneration != generation) {
-            previous
-        } else {
-            previous.copy(isSyncingTail = false, warning = warning, loadFailed = warning != null)
-        }
+    fun finishTailSync(
+        previous: MessageWindowState,
+        generation: Long,
+        warning: String?,
+        failure: MessageReadFailure? = null,
+    ): MessageWindowState = if (previous.syncGeneration != generation) {
+        previous
+    } else {
+        previous.copy(isSyncingTail = false, warning = warning, loadFailed = warning != null, tailFailure = failure)
+    }
 
     /**
      * Loop body of the after-cursor catch-up (web `runTailSync` inner

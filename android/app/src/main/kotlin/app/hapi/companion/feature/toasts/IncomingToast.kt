@@ -15,6 +15,7 @@ internal data class IncomingToastStrings(
     /** `toast.input.title`: `{agent}` asked for input. */
     val inputTitle: String,
     val readyTitle: String,
+    val replyTitle: String,
     /** `toast.ready.body`: `{agent}` is waiting in `{session}`. */
     val readyBody: String,
     val scheduledNotSentTitle: String,
@@ -35,6 +36,7 @@ internal data class IncomingToastStrings(
 internal fun incomingToastStrings(context: Context): IncomingToastStrings = IncomingToastStrings(
     inputTitle = context.getString(R.string.toast_input_title),
     readyTitle = context.getString(R.string.toast_ready_title),
+    replyTitle = context.getString(R.string.toast_reply_title),
     readyBody = context.getString(R.string.toast_ready_body),
     scheduledNotSentTitle = context.getString(R.string.toast_scheduled_not_sent_title),
     scheduledNotSentBody = context.getString(R.string.toast_scheduled_not_sent_body),

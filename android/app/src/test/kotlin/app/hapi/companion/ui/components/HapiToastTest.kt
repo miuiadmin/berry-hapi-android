@@ -1,18 +1,25 @@
 package app.hapi.companion.ui.components
 
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -20,11 +27,21 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.companion.ui.theme.HapiTokensDark
+import app.hapi.companion.ui.theme.HapiTokensLight
+import app.hapi.companion.ui.theme.HapiTokensOled
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.test.assertEquals
@@ -61,14 +78,21 @@ class HapiToastTest {
         }
     }
 
-    private fun mount(timer: HapiToastTimer? = null): HapiToastHostState {
+    private class TestOwner : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry(this)
+    }
+
+    private fun mount(timer: HapiToastTimer? = null, owner: LifecycleOwner? = null): HapiToastHostState {
         val state = if (timer is FakeTimer) HapiToastHostState(timer) { timer.now }
         else HapiToastHostState(timer ?: HapiToastTimer.Main)
         compose.setContent {
             HapiTheme(dynamicColor = false) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize()) {
-                        HapiToastHost(state, Modifier.align(Alignment.TopCenter))
+                        val lifecycleOwner = owner ?: LocalLifecycleOwner.current
+                        CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                            HapiToastHost(state, Modifier.align(Alignment.TopCenter))
+                        }
                     }
                 }
             }
@@ -248,6 +272,20 @@ class HapiToastTest {
     }
 
     @Test
+    fun `handle and body meet contrast on elevated light dark and OLED cards`() {
+        for (tokens in listOf(HapiTokensLight, HapiTokensDark, HapiTokensOled)) {
+            val surface = BerrySurfaceSpec.elevatedSurface(tokens)
+            for (minimum in listOf(3f, 4.5f)) {
+                val ink = toastContrastInk(tokens.hint, tokens.fg, surface, minimum).compositeOver(surface).luminance()
+                val fill = surface.luminance()
+                val ratio = (maxOf(ink, fill) + 0.05f) / (minOf(ink, fill) + 0.05f)
+                assertTrue(ratio >= minimum, "${tokens.isDark} must meet $minimum contrast (got $ratio)")
+            }
+        }
+        assertEquals(Color.Black, toastContrastInk(Color.LightGray, Color.Black, Color.White, 3f))
+    }
+
+    @Test
     fun `a deliberate touch on it or its word takes it down - and what the touch did is heard of`() {
         val state = mount()
         var acted = 0
@@ -390,6 +428,9 @@ class HapiToastTest {
 
         state.show(HapiToastWords(title = "Claude needs your input", onOpen = { opened++ }))
         assertEquals(1, up("toast-handle"))
+        val handle = box("toast-handle")
+        assertEquals(30.dp, handle.right - handle.left)
+        assertEquals(3.dp, handle.bottom - handle.top)
         card.performTouchInput { swipe(center, center + Offset(0f, 30.dp.toPx())) }
         assertEquals(0, opened)
         assertEquals(1, up("toast"))
@@ -545,6 +586,153 @@ class HapiToastTest {
         compose.waitForIdle()
         assertEquals(1, forced)
         assertEquals(1, up("toast"))
+    }
+
+    @Test
+    fun `a persistent stop is parked during actionable alerts and resumes with its latest action`() {
+        val clock = FakeTimer()
+        val state = mount(clock)
+        var forced = 0
+        fun stop(title: String, action: HapiToastAction) = HapiToastWords(
+            title = title, key = "stop", durationMs = null, actionDismisses = false, action = action,
+        )
+        state.show(stop("Stopping", HapiToastAction("Force stop") { forced += 1 }))
+        state.show(HapiToastWords(title = "Permission request", priority = HapiToastPriority.Actionable))
+        assertEquals("Permission request", title())
+        state.show(stop("Still stopping", HapiToastAction("Force stop") { forced += 2 }))
+
+        compose.onNodeWithTag("toast-review").performClick()
+        compose.onNodeWithText("Still stopping").assertIsDisplayed()
+        compose.onNodeWithText("Force stop").performClick()
+        assertEquals(2, forced)
+        assertEquals("Permission request", title())
+
+        clock.advanceBy(6_000)
+        assertEquals("Still stopping", title())
+        assertEquals(0, up("toast-review"))
+        compose.onNodeWithTag("toast-action", useUnmergedTree = true).performClick()
+        assertEquals(4, forced)
+    }
+
+    @Test
+    fun `an actionable burst keeps FIFO and shows bounded overflow review with a source shortcut`() {
+        val state = mount(FakeTimer())
+        var opened = -1
+        var sourceOpened = 0
+        val source = HapiToastOverflowSource("hub:overflow") { sourceOpened++ }
+        fun alert(number: Int, title: String = "Alert $number") = HapiToastWords(
+            title = title, key = "hub:$number", priority = HapiToastPriority.Actionable,
+            onOpen = { opened = number }, overflowSource = source,
+        )
+        for (number in 0..32) state.show(alert(number))
+        state.show(alert(32, "Updated alert 32"))
+        assertEquals("Alert 0", title())
+        assertEquals(1, up("toast"))
+        compose.onNodeWithTag("toast-review").performClick()
+        assertEquals(16, state.reviewNotices.size)
+        assertEquals(8, state.overflowGroups.single().count)
+        assertEquals("Updated alert 32", state.reviewNotices.first().words.title)
+        compose.onNodeWithText("Open sessions").performClick()
+        assertEquals(1, sourceOpened)
+        assertEquals(8, state.overflowGroups.single().count, "navigating does not silently clear the summary")
+
+        compose.onNodeWithTag("toast-review").performClick()
+        compose.onAllNodesWithTag("toast-review-open")[0].performClick()
+        assertEquals(32, opened)
+        assertEquals(15, state.reviewNotices.size)
+        compose.onNodeWithTag("toast").performSemanticsAction(SemanticsActions.Dismiss)
+        assertEquals("Alert 1", title())
+        state.dismissMatching { it.startsWith("hub:") }
+        assertEquals(0, up("toast-review"), "changing Hub purges its overflow and recovery callbacks")
+    }
+
+    @Test
+    fun `a stop arriving under queue pressure is not an overflow eviction victim`() {
+        val clock = FakeTimer()
+        val state = mount(clock)
+        repeat(20) { state.show(HapiToastWords(title = "Urgent $it", priority = HapiToastPriority.Actionable)) }
+        var forced = false
+        state.show(HapiToastWords(
+            title = "Stopping", key = "stop", durationMs = null, action = HapiToastAction("Force stop") { forced = true },
+        ))
+        repeat(20) { state.show(HapiToastWords(title = "Urgent later $it", priority = HapiToastPriority.Actionable)) }
+        assertEquals("Stopping", state.parked?.words?.title)
+        assertEquals("Urgent 0", title())
+        clock.advanceBy(54_000)
+        assertEquals("Stopping", title())
+        compose.onNodeWithTag("toast-action", useUnmergedTree = true).performClick()
+        assertTrue(forced)
+    }
+
+    @Test
+    fun `lifecycle pauses the front and keeps the queued timeout whole`() {
+        val clock = FakeTimer()
+        val owner = TestOwner()
+        val state = mount(clock, owner)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        state.show(HapiToastWords(title = "Front"))
+        state.show(HapiToastWords(title = "Queued", priority = HapiToastPriority.Actionable))
+        clock.advanceBy(4_000)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        clock.advanceBy(120_000)
+        assertEquals("Front", title())
+
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        clock.advanceBy(1_999)
+        assertEquals("Front", title())
+        clock.advanceBy(1)
+        assertEquals("Queued", title())
+        clock.advanceBy(5_999)
+        assertEquals("Queued", title())
+        clock.advanceBy(1)
+        assertEquals(0, up("toast"))
+    }
+
+    @Test
+    fun `keyboard focus pauses a persistent stop without starving a waiting actionable`() {
+        val clock = FakeTimer()
+        val state = mount(clock)
+        state.show(HapiToastWords(title = "Stopping", durationMs = null, action = HapiToastAction("Force stop") {}))
+        compose.onNodeWithTag("toast").performSemanticsAction(SemanticsActions.RequestFocus)
+        state.show(HapiToastWords(title = "Permission request", priority = HapiToastPriority.Actionable))
+        clock.advanceBy(29_999)
+        assertEquals("Stopping", title())
+        clock.advanceBy(1)
+        assertEquals("Permission request", title())
+    }
+
+    @Test
+    fun `Android accessibility timeout extension does not restart elapsed display time`() {
+        val clock = FakeTimer()
+        val owner = TestOwner()
+        val state = mount(clock, owner)
+        val manager = RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java)!!
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        state.show(HapiToastWords(title = "Permission request", priority = HapiToastPriority.Actionable))
+        clock.advanceBy(4_000)
+        compose.runOnIdle {
+            owner.lifecycle.currentState = Lifecycle.State.CREATED
+            shadowOf(manager).setInteractiveUiTimeout(15_000)
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+        }
+        clock.advanceBy(10_999)
+        assertEquals("Permission request", title())
+        clock.advanceBy(1)
+        assertEquals(0, up("toast"))
+    }
+
+    @Test
+    fun `a repeated actionable does not extend the turn ahead of another actionable`() {
+        val clock = FakeTimer()
+        val state = mount(clock)
+        fun actionable(title: String, key: String) = HapiToastWords(title = title, key = key, priority = HapiToastPriority.Actionable)
+        state.show(actionable("First", "first"))
+        state.show(actionable("Second", "second"))
+        clock.advanceBy(5_999)
+        state.show(actionable("First updated", "first"))
+        assertEquals("First updated", title())
+        clock.advanceBy(1)
+        assertEquals("Second", title())
     }
 
     @Test

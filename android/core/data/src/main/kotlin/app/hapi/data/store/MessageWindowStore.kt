@@ -1,5 +1,8 @@
 package app.hapi.data.store
 
+import app.hapi.data.api.asMessageReadFailure
+import app.hapi.protocol.window.MessageReadFailure
+
 import app.hapi.data.api.MessagesApi
 import app.hapi.data.api.MessagesQuery
 import app.hapi.protocol.chat.AGENT_MESSAGE_PAYLOAD_TYPE
@@ -587,12 +590,12 @@ class MessageWindowStore(
             throw cancellation
         } catch (error: Throwable) {
             if (!isCurrentTailSync(generation)) return
-            finishTailSync(generation, error.message ?: "Failed to synchronize messages")
+            finishTailSync(generation, error.message ?: "Failed to synchronize messages", error.asMessageReadFailure())
         }
     }
 
-    private suspend fun finishTailSync(generation: Long, warning: String?) {
-        update { MessageWindowLogic.finishTailSync(it, generation, warning) }
+    private suspend fun finishTailSync(generation: Long, warning: String?, failure: MessageReadFailure? = null) {
+        update { MessageWindowLogic.finishTailSync(it, generation, warning, failure) }
         persist()
     }
 

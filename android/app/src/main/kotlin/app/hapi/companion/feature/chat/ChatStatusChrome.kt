@@ -56,8 +56,10 @@ internal fun chatConnectionNotice(
     global: GlobalConnectionNotice?,
     session: OutageNotice?,
     sessionKnownStopped: Boolean,
+    hubOutage: OutageNotice? = null,
 ): ChatConnectionNotice? = when {
     global == GlobalConnectionNotice.Offline -> ChatConnectionNotice(ChatConnectionKind.OFFLINE)
+    hubOutage != null -> ChatConnectionNotice(ChatConnectionKind.SERVER, hubOutage.failure)
     global is GlobalConnectionNotice.Reconnecting -> ChatConnectionNotice(ChatConnectionKind.SERVER, global.failure)
     global is GlobalConnectionNotice.AuthRefresh -> ChatConnectionNotice(ChatConnectionKind.AUTH, global.failure)
     session != null && !sessionKnownStopped -> ChatConnectionNotice(ChatConnectionKind.SESSION, session.failure)
@@ -124,7 +126,7 @@ internal fun ChatTitleStatusLight(status: ChatTitleStatus) {
 
 /** In-flow, neutral card; existing conversation chrome measures it to preserve the reader's anchor. */
 @Composable
-internal fun ChatConnectionCard(notice: ChatConnectionNotice, onRetry: () -> Unit) {
+internal fun ChatConnectionCard(notice: ChatConnectionNotice, retrying: Boolean = false, onRetry: () -> Unit) {
     val tokens = MaterialTheme.hapiTokens
     var expanded by remember(notice.kind) { mutableStateOf(false) }
     val offline = notice.kind == ChatConnectionKind.OFFLINE
@@ -170,8 +172,8 @@ internal fun ChatConnectionCard(notice: ChatConnectionNotice, onRetry: () -> Uni
                     }
                 }
                 if (!offline) {
-                    TextButton(onClick = onRetry, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                        Text(stringResource(R.string.chat_retry))
+                    TextButton(onClick = onRetry, enabled = !retrying, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        Text(stringResource(if (retrying) R.string.chat_retrying else R.string.chat_retry))
                     }
                 }
             }

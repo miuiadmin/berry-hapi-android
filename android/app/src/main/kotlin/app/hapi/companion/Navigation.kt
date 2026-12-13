@@ -732,7 +732,29 @@ fun HapiNavigation() {
     // sidebar and chat subtrees are keyed on the graph so an open dialog goes
     // with the fetcher that opened it.
 
-    AppToasts(navController, activeHubGraph) {
+    AppToasts(
+        navController,
+        activeHubGraph,
+        isActiveHub = { source ->
+            graph.hubRegistry.activeHubUrl == source.hubUrl && graph.activeHubGraph.value === source
+        },
+        onOpenCurrentChat = { source, sessionId, target, review ->
+            val vm = composedChat.value?.takeIf { it.hubInstanceId == source.instanceId }?.viewModel
+                ?.takeIf { it.sessionId == sessionId }
+            if (vm != null) {
+                if (target != null) vm.openLocateTarget(target)
+                else if (review) vm.openPendingPanelFromNotification()
+            } else if (target != null) {
+                // A tap during the brief destination transition still reaches the exact request.
+                openChatFromHub(source, sessionId, target)
+            }
+        },
+        onOpenSessions = {
+            if (navController.currentDestination?.route != Routes.HOME && !navController.popBackStack(Routes.HOME, false)) {
+                navController.navigate(Routes.HOME) { launchSingleTop = true }
+            }
+        },
+    ) {
     // The pages live in one movable slot: the phone stack, the wide workspace
     // (sidebar + page + files panel) and the wide settings rail each call the
     // same content, so moving the host between arrangements carries its back
@@ -1155,7 +1177,7 @@ fun HapiNavigation() {
             val voiceSettings by graph.voicePrefs.settings.collectAsState(initial = app.hapi.companion.feature.settings.VoiceSettings())
             val chatShortcuts by graph.chatShortcutsPrefs.shortcuts.collectAsState(initial = app.hapi.companion.feature.settings.ChatShortcuts.DEFAULT)
             DisposableEffect(holder) {
-                composedChat.value = ComposedChat(hubGraph.hubUrl, holder.viewModel)
+                composedChat.value = ComposedChat(hubGraph.hubUrl, hubGraph.instanceId, holder.viewModel)
                 onDispose {
                     if (composedChat.value?.viewModel === holder.viewModel) composedChat.value = null
                 }
@@ -2264,7 +2286,7 @@ private fun SessionListForkHost(viewModel: SessionListViewModel, onForked: (Stri
     }
 }
 
-private data class ComposedChat(val hubUrl: String, val viewModel: ChatViewModel)
+private data class ComposedChat(val hubUrl: String, val hubInstanceId: Long, val viewModel: ChatViewModel)
 
 private suspend fun AppGraph.runShareAction(action: suspend () -> Unit) {
     try {
