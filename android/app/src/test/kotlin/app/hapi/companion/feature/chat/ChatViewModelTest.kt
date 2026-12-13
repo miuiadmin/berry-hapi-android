@@ -6,6 +6,7 @@ import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.settings.ChatPrefs
 import app.hapi.companion.feature.settings.ChatSettings
 import app.hapi.companion.feature.settings.InMemoryChatPrefs
+import app.hapi.companion.testing.JvmClock
 import app.hapi.companion.feature.settings.SessionHeaderMetadata
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.api.MessagesQuery
@@ -570,7 +571,7 @@ internal class Harness(
         baseUrl = "http://hub.test",
         transport = transport,
         tokenProvider = { "jwt" },
-        scope = scope,
+        scope = scope, nowMs = JvmClock.monotonicMs,
     )
     val botStore: BotStore? = botApi?.let { BotStore(it, scope, coalesceDelayMs = 0L) }
     val viewModel = ChatViewModel(
@@ -1179,10 +1180,15 @@ class ChatViewModelTest {
             harness.viewModel.start()
             val state = harness.viewModel.uiState.first { it.blocks.isNotEmpty() }
             assertTrue(expectation(state.blocks), "fixture $name should satisfy its block expectation")
-            for (block in state.blocks.filterIsInstance<ToolCallBlock>()) {
-                app.hapi.companion.feature.chat.blocks.planProposalMarkdown(block.tool)?.let { plan ->
-                    assertTrue(harness.viewModel.markdownCache.cached(plan) != null, "Plans must be prepared before publication")
+            val markdownSources = state.blocks.mapNotNull { block ->
+                when (block) {
+                    is AgentTextBlock -> block.text
+                    is ToolCallBlock -> app.hapi.companion.feature.chat.blocks.planProposalMarkdown(block.tool)
+                    else -> null
                 }
+            }
+            for (source in markdownSources) {
+                assertNull(harness.viewModel.markdownCache.cached(source), "Publication must not prepare Markdown: $name")
             }
             harness.viewModel.stop()
         }

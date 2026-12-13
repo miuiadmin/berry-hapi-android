@@ -21,7 +21,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import app.hapi.companion.di.AppGraph
 import app.hapi.companion.di.HubGraph
-import app.hapi.companion.di.safeElapsedRealtimeMs
 import app.hapi.companion.feature.chat.share.ShareCardMathWebViewClient
 import app.hapi.companion.feature.chat.share.ShareCardMermaidWebViewClient
 import app.hapi.companion.feature.files.HtmlPreviewWebViewClient
@@ -127,12 +126,14 @@ class BackgroundResumeSafetyTest {
             credentialStore = throwingStore,
             authEvents = AuthEvents { _, _ -> },
             context = context,
+            nowMs = { 0L },
         )
         val second = HubGraph(
             hubUrl = "https://hub.example.test",
             credentialStore = InMemoryCredentialStore(),
             authEvents = AuthEvents { _, _ -> },
             context = context,
+            nowMs = { 0L },
         )
         try {
             assertTrue(first.instanceId > 0L)
@@ -146,31 +147,6 @@ class BackgroundResumeSafetyTest {
         }
     }
 
-    @Test
-    fun `safeElapsedRealtimeMs prefers positive boottime and falls back to nanoTime when zero or throwing`() {
-        assertEquals(
-            987_654L,
-            safeElapsedRealtimeMs(
-                elapsedRealtime = { 987_654L },
-                nanoTime = { 123_000_000L },
-            ),
-        )
-        assertEquals(
-            123L,
-            safeElapsedRealtimeMs(
-                elapsedRealtime = { 0L },
-                nanoTime = { 123_456_789L },
-            ),
-        )
-        assertEquals(
-            456L,
-            safeElapsedRealtimeMs(
-                elapsedRealtime = { throw RuntimeException("Method elapsedRealtime not mocked") },
-                nanoTime = { 456_000_000L },
-            ),
-        )
-        assertTrue(safeElapsedRealtimeMs() > 0L)
-    }
 
     // ----------------------------------------- 3. AppGraph scope & swapActive --
 

@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import app.hapi.companion.feature.sessions.ChatOpenTarget
 import app.hapi.data.api.MessagesQuery
 import app.hapi.protocol.wire.MessagesResponse
+import app.hapi.protocol.window.MessageContextLoadResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -170,14 +171,18 @@ class ChatViewModelSyncRetryTest {
         failSyncWithRows(h)
         val store = h.messageWindows.open(SESSION_ID)
 
-        // An epoch reset: the cursors are gone, so a cursor catch-up would only fail again. The fresh first
-        // page is what `loadMessageContext`'s `200 null` answer asks for, with the rows still there.
-        store.loadMessageContext("m1")
-        // Wait for the reset to be *applied* rather than for one more scheduler round: `runCurrent()` returns
-        // when the queue is drained, not when the store has finished the work the queue started, and on a loaded
-        // runner the two are not the same instant (2026-12-12, twice red in CI, green in isolation).
-        store.state.first { it.requiresLatestReset }
-        // A fallback poll already on its way before the reset may land after it; measure from the reset.
+        // Enter through the same ownership boundary as search. Without a target lock a background
+        // retry can invalidate the context request while it is on real Dispatchers.IO; pumping
+        // virtual time after a Stale result cannot make that request apply.
+        store.setTargetLock(true, "m1")
+        try {
+            assertEquals(MessageContextLoadResult.Unavailable, store.loadMessageContext("m1"))
+            assertTrue(store.state.value.requiresLatestReset)
+        } finally {
+            store.setTargetLock(false, "m1")
+        }
+        runCurrent()
+        assertFalse(store.isTargetLocked, "the reset flag, not a target lock, must suppress cursor retries")
         val before = tailAsks(api)
         assertTrue(
             store.state.value.loadFailed,
@@ -186,8 +191,6 @@ class ChatViewModelSyncRetryTest {
 
         advanceTimeBy(120_000L)
         runCurrent()
-        // The queries are in the message on purpose: this case has been red in CI and green here, and a count
-        // alone says nothing about *which* ask appeared. The next red names it.
         assertEquals(
             before,
             tailAsks(api),

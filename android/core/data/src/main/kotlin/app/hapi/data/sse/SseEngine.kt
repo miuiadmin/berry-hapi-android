@@ -101,6 +101,31 @@ sealed interface EngineEvent {
  * `runTest` virtual time drives the whole state machine ([nowMs] must then be
  * the test scheduler's clock).
  *
+ * The activity timestamps that outlive a `delay` (the 45 s "this connection is
+ * stale" rule) are read from [nowMs], which the assembly point must pass: a boot
+ * uptime in milliseconds that **counts through deep sleep** and restarts at zero
+ * on a reboot. A phone that slept for an hour therefore wakes to a socket whose
+ * last frame is an hour old — retried at once, which is what the socket needs —
+ * rather than one that looks idle for a minute.
+ *
+ * That clock is the engine's own, and the instants it publishes live in it: `ConnectionState.outageStartedAtUptimeMs`
+ * is an outage's **identity** on that clock and nobody's operand — [reconnecting] and [connectionOutageNotice] use
+ * it only to tell "still this outage" from "a new one", and each times its own 2 s visible grace with a `delay`
+ * instead of subtracting. That is why neither notice takes a clock at all (2026-12-12 audit, B): the previous
+ * signature — "hand me your reading and I'll subtract my stamp" — was an invitation to subtract two origins, which
+ * is how a page's 30 s grace came out decades old and its fallback asked the hub inside the blink it exists to wait
+ * out (audit, C). A consumer that wants an *age* stamps the moment it learned the outage began, on its own clock.
+ *
+ * [nowMs] has no default **on purpose**. As a default it was a silent one: a JVM
+ * test inherited `MonotonicClock`, the mockable `android.jar` answered `0` for every
+ * reading instead of throwing (that is what `unitTests.isReturnDefaultValues` bought,
+ * and neither module sets it any more), and a clock frozen at zero while the test
+ * scheduler moved made every deadline and every "idle for N seconds" rule trivially
+ * satisfied — green without measuring anything. A required parameter makes the
+ * omission a compile error. Tests pass the reading they wait on
+ * (`testScheduler.currentTime`); production names `MonotonicClock` (`HubGraph`,
+ * asserted by `ClockWiringTest`).
+ *
  * Usage: collect [events] **before** [subscribe] — emissions with no
  * collector are dropped (zero-replay [SharedFlow]).
  */
@@ -109,7 +134,12 @@ class SseEngine(
     private val transport: SseTransport,
     private val tokenProvider: SseTokenProvider,
     private val scope: CoroutineScope,
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    /**
+     * The monotonic reading this engine measures idle time on — a boot uptime in
+     * milliseconds (`MonotonicClock`, or the test scheduler's virtual clock).
+     * Required: there is no default to forget to override (class KDoc).
+     */
+    private val nowMs: () -> Long,
     private val random: Random = Random.Default,
     private val onConnectionClosed: (SseSubscriptionKey, String) -> Unit = { _, _ -> },
     private val onUnsubscribed: (SseSubscriptionKey) -> Unit = {},
@@ -127,7 +157,7 @@ class SseEngine(
         transport: SseTransport,
         tokenProvider: SseTokenProvider,
         scope: CoroutineScope,
-        nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+        nowMs: () -> Long,
         random: Random = Random.Default,
         onConnectionClosed: (SseSubscriptionKey, String) -> Unit = { _, _ -> },
         onUnsubscribed: (SseSubscriptionKey) -> Unit = {},
@@ -190,17 +220,17 @@ class SseEngine(
 
     fun connectionState(key: SseSubscriptionKey): StateFlow<ConnectionState> = subscription(key).state.asStateFlow()
 
-    fun reconnecting(key: SseSubscriptionKey) = connectionState(key).reconnectNotice(nowMs)
+    /** The reconnecting banner's delayed visibility; it takes no clock (class KDoc, audit B). */
+    fun reconnecting(key: SseSubscriptionKey) = connectionState(key).reconnectNotice()
 
     /**
-     * [reconnectOutageNotice] on this engine's own clock (the grace compares
-     * against `outageStartedAtMs`, which this engine stamped) — banner
-     * visibility/reason labeling must not mix clocks. An auth-side outage
-     * (token refresh keeps failing before any transport attempt) surfaces as
-     * [OutageNotice] with a null failure: visible, reason unknown.
+     * The same grace with the reason attached, for a banner that labels the outage. No clock is
+     * handed over: the notice times the grace itself, so nothing here can be subtracted from a
+     * reading on another domain. An auth-side outage (token refresh keeps failing before any
+     * transport attempt) surfaces as [OutageNotice] with a null failure: visible, reason unknown.
      */
     fun connectionOutageNotice(key: SseSubscriptionKey): Flow<OutageNotice?> =
-        connectionState(key).reconnectOutageNotice(nowMs)
+        connectionState(key).reconnectOutageNotice()
 
     /**
      * True while [key]'s pipe has completed its handshake — the Android twin of
@@ -357,7 +387,7 @@ class SseEngine(
                 if (resuming) {
                     // The outage clock restarts with the page: what accumulated
                     // while hidden must not show at once.
-                    it.state.value = it.state.value.copy(outageStartedAtMs = null)
+                    it.state.value = it.state.value.copy(outageStartedAtUptimeMs = null)
                 }
                 publishState(it, it.phase)
                 if (resuming && it.phase == ConnectionState.Phase.Backoff && it.job?.isActive == true) {
@@ -383,8 +413,8 @@ class SseEngine(
         // A suspended pipe keeps no outage start: the grace is counted only
         // while visible and starts over when the page is back.
         val start = when (visiblePhase) {
-            ConnectionState.Phase.Backoff -> sub.state.value.outageStartedAtMs ?: nowMs()
-            ConnectionState.Phase.Connecting -> sub.state.value.outageStartedAtMs
+            ConnectionState.Phase.Backoff -> sub.state.value.outageStartedAtUptimeMs ?: nowMs()
+            ConnectionState.Phase.Connecting -> sub.state.value.outageStartedAtUptimeMs
             else -> null
         }
         if (visiblePhase == ConnectionState.Phase.Connected) sub.lastFailure = null

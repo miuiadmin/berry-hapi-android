@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import app.hapi.companion.CrashLogStore
+import androidx.annotation.RequiresApi
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.RecentSkills
@@ -39,6 +40,7 @@ import app.hapi.data.sse.SyncTargets
 import app.hapi.data.sse.VisibilityReporter
 import app.hapi.data.store.AgyCatalogAnnouncements
 import app.hapi.data.store.BotStore
+import app.hapi.data.store.JsonSnapshotStore
 import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.MachineLabelStore
 import app.hapi.data.store.MachineStore
@@ -122,7 +124,35 @@ class HubGraph(
     telemetryDevice: TelemetryDeviceWire = TelemetryDeviceWire(id = "test-device", kind = "berry", origin = "direct"),
     /** Client build label for telemetry batches; defaults to a placeholder (tests). */
     telemetryAppVersion: String = "unknown",
-    private val nowMs: () -> Long = { safeElapsedRealtimeMs() },
+    /**
+     * **The one monotonic reading this graph measures elapsed time on.** Everything
+     * under this hub derives from it: [hubClock]'s samples (web `ApiClient.hubClock`),
+     * [sseEngine]'s idle deadlines, [usageQuotaStore]'s two stale windows and the
+     * background-eviction threshold below. One source, so a sample stamped with one
+     * reading and aged with another cannot happen (see `MonotonicClock` property 2).
+     *
+     * It is a boot uptime in milliseconds that counts through deep sleep
+     * ([app.hapi.data.clock.MonotonicClock] — the framework's deep-sleep-aware uptime, not
+     * `System.nanoTime()`, which stops while the CPU sleeps and would make a night in
+     * Doze look like a few minutes of background time).
+     *
+     * **Required, with no default.** It used to default to
+     * `System.nanoTime() / 1_000_000`: a *second* monotonic domain at the assembly
+     * point, so [hubClock] (whose default read the framework uptime) aged samples in
+     * one domain while this class measured background time in the other. And the
+     * mockable `android.jar` answers `0` for an inherited Android reading in a JVM test
+     * (which is what `unitTests.isReturnDefaultValues` used to allow — it is gone from
+     * both modules now): monotonic and standing still, so a forgotten wiring site would
+     * be green in tests and frozen on device. `AppGraph` names
+     * `MonotonicClock::nowMs`; `ClockWiringTest` fails if the wiring drifts.
+     */
+    private val nowMs: () -> Long,
+    /**
+     * How long [SessionStore]'s summary snapshot may hold a state change before it writes it
+     * (default: the 500 ms debounce). Only tests set it — held open, so the only write they can
+     * observe is [flushPersistence], the flush the background transition is asserted to perform.
+     */
+    private val sessionSnapshotDebounceMs: Long = JsonSnapshotStore.DEFAULT_DEBOUNCE_MS,
 ) : Closeable {
 
     /** Monotonically increasing identity for this graph instance (distinguishes same-URL re-pairs). */
@@ -156,7 +186,10 @@ class HubGraph(
      * buckets and its stale-job judgement all read [HubClock.now] rather than the phone's wall
      * clock, which a time zone or an NTP step can put hours away from the hub's.
      */
-    val hubClock: HubClock = HubClock(monotonicMs = nowMs)
+    val hubClock: HubClock = HubClock(
+        wallMs = System::currentTimeMillis,
+        monotonicMs = nowMs,
+    )
 
     val session: HubSession = HubSession(
         hubUrl = normalizedPrimaryUrl,
@@ -195,6 +228,8 @@ class HubGraph(
         transport = sseTransport,
         tokenProvider = SessionTokenProvider(session, credentialStore),
         scope = scope,
+        // The same reading as [hubClock]: a connection's idle age and a hub sample's
+        // age are measured on one timeline, so "stale" means the same thing in both.
         nowMs = nowMs,
         onConnectionClosed = { _, subscriptionId -> visibilityReporter.onClose(subscriptionId) },
         onUnsubscribed = visibilityReporter::onUnsubscribe,
@@ -256,7 +291,12 @@ class HubGraph(
     /** Per-hub snapshot root (filesDir — survives cache pressure). */
     private val snapshotDir: File = File(File(context.filesDir, "hubs"), dirNameFor(session.hubUrl))
 
-    val sessionStore: SessionStore = SessionStore(session.api, scope, snapshotDir)
+    val sessionStore: SessionStore = SessionStore(
+        api = session.api,
+        scope = scope,
+        snapshotDir = snapshotDir,
+        snapshotDebounceMs = sessionSnapshotDebounceMs,
+    )
 
     /** Usage quota cache + hub setting (agentQuotaAutoRefresh), per Web stale times. */
     val usageQuotaStore: UsageQuotaStore = UsageQuotaStore(
@@ -585,9 +625,35 @@ class HubGraph(
         visibilityReporter.setForeground(foreground)
         lastSeenStore.setForeground(foreground)
         if (!foreground) {
-            scope.launch { messageWindows.flush() }
+            // The summary list's snapshot is on a debounce, and this is the moment the process may be
+            // swiped away inside that window (iOS has flushed from `enterBackground()` all along).
+            scope.launch {
+                try {
+                    flushPersistence()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    // A failed snapshot write only costs the next cold start.
+                }
+            }
         }
         if (foreground) configureReadState()
+    }
+
+    /**
+     * Writes every per-hub snapshot a debounce still holds: the session list (the one that matters
+     * here — a process killed inside the 500 ms window restores the list as it was *before* the last
+     * change), machine names, and the open chat's message windows.
+     *
+     * Called from three production moments, all of them "the process may not get another turn":
+     * [setLifecycleForeground]`(false)` (the app went behind something), [AppGraph.flushPersistence]
+     * from `HapiApp.onTrimMemory`/`onLowMemory`, and [AppGraph.swapActiveHub] before this graph is
+     * closed and its scope cancelled. Suspend, so a caller that can wait (a hub switch) waits.
+     */
+    suspend fun flushPersistence() {
+        sessionStore.flushPersistence()
+        machineStore.flushPersistence()
+        messageWindows.flush()
     }
 
     /**
@@ -671,22 +737,6 @@ class HubGraph(
 }
 
 /**
- * Monotonic BOOTTIME clock that advances during deep sleep on Android devices
- * ([SystemClock.elapsedRealtime]), while falling back to `System.nanoTime() / 1_000_000L`
- * in plain JVM tests where the Android stub returns `0L` or throws.
- */
-internal fun safeElapsedRealtimeMs(): Long =
-    safeElapsedRealtimeMs(SystemClock::elapsedRealtime, System::nanoTime)
-
-internal fun safeElapsedRealtimeMs(
-    elapsedRealtime: () -> Long,
-    nanoTime: () -> Long,
-): Long {
-    val boottime = runCatching { elapsedRealtime() }.getOrDefault(0L)
-    return if (boottime > 0L) boottime else nanoTime() / 1_000_000L
-}
-
-/**
  * Keep-alive for the shared WebSocket client (P6d). A cellular NAT mapping is
  * dropped after ~30–60 s of silence, and a socket the radio has forgotten still
  * reads as open — the voice call then goes quiet instead of failing, and an
@@ -761,6 +811,15 @@ internal object AnimatedImages {
      * default): one factory, the platform's animated decoder where it exists
      * and the `Movie`-based GIF decoder below it.
      */
-    fun decoderFactory(sdkInt: Int = Build.VERSION.SDK_INT): Decoder.Factory =
-        if (usesImageDecoder(sdkInt)) ImageDecoderDecoder.Factory() else GifDecoder.Factory()
+    fun decoderFactory(sdkInt: Int = Build.VERSION.SDK_INT): Decoder.Factory {
+        if (!usesImageDecoder(sdkInt)) return GifDecoder.Factory()
+        // The predicate above takes `sdkInt` so tests can ask about another level; the checker can only read a test of
+        // the platform constant, and the factory it guards is API 28. Both are true here: on a real device the
+        // parameter *is* that constant, and the second test is what makes the call legal (2026-12-12, first android
+        // gate run: `NewApi` on `Factory`).
+        return if (Build.VERSION.SDK_INT >= IMAGE_DECODER_API) imageDecoderFactory() else GifDecoder.Factory()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun imageDecoderFactory(): Decoder.Factory = ImageDecoderDecoder.Factory()
 }

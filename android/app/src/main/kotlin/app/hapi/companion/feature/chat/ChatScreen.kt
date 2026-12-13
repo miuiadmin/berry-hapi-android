@@ -128,6 +128,8 @@ import app.hapi.companion.feature.chat.composer.ComposerVoiceCall
 import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.DictationEvent
 import app.hapi.companion.feature.chat.composer.DictationState
+import app.hapi.companion.feature.chat.trace.LocalPromptDrawRecorder
+import app.hapi.companion.feature.chat.trace.PromptDrawRecorder
 import app.hapi.companion.feature.chat.trace.SessionOpenTraceDialog
 import app.hapi.data.api.ModelCatalogApi
 import app.hapi.companion.feature.chat.voice.AndroidVoiceAudioSystem
@@ -480,8 +482,8 @@ internal fun ChatScreen(
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val waiting by viewModel.waiting.collectAsState()
     val threadHandoff = remember(state.sessionId) { ThreadWaitingHandoff() }
-    val renderedKeys = remember(state.blocks) { state.blocks.mapTo(HashSet()) { it.transcriptKey } }
-    val threadWaiting = threadHandoff.select(waiting, state.messagesVersion, renderedKeys)
+    val windowKeys = rememberTranscriptWindowKeys(state)
+    val threadWaiting = threadHandoff.select(waiting, state.messagesVersion, windowKeys.members)
     SideEffect { threadHandoff.commit(threadWaiting) }
     val taskList by viewModel.sessionTaskList.collectAsState()
     val taskConfig by viewModel.config.collectAsState()
@@ -608,12 +610,6 @@ internal fun ChatScreen(
         if (sessionNotFound) {
             delay(SESSION_NOT_FOUND_RETURN_DELAY_MS)
             onSessionNotFound()
-        }
-    }
-
-    LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
-        if (foreground && state.blocks.isEmpty() && !state.hasMore) {
-            viewModel.markDisplayed(state.readThroughRevision, state.renderedReadState)
         }
     }
 
@@ -1577,16 +1573,14 @@ internal fun ChatScreen(
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                     )
                 }
-                // Web keeps the pending row under the history notice even when no server row has loaded.
-                val showWaitingWithHistoryNotice = threadWaiting != null && (agentTerminal == null || !agentTerminalVisible)
-                if (showWaitingWithHistoryNotice) {
-                    when {
-                        loadFailed -> DegradedBanner(R.string.chat_outbox_history_load_failed, viewModel::retry)
-                        state.isInitialLoading -> Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp)) {
-                            SyncingTailPill(R.string.chat_loading_messages, "chat-outbox-history-loading")
-                        }
-                    }
+                // A failed history read is actionable even while the pending prompt is still visible.
+                val showTerminal = agentTerminal != null && agentTerminalVisible
+                if (!sessionNotFound && !showTerminal && loadFailed && threadWaiting != null) {
+                    DegradedBanner(R.string.chat_outbox_history_load_failed, viewModel::retry)
                 }
+                val openWaitingActions = if (threadWaiting != null && threadWaiting.key == waiting.inThread?.key) {
+                    { pendingOpen = true; outlineSheetOpen = false }
+                } else null
                 // Web `SessionChat.tsx`'s branch banner: a session created by a
                 // portable branch says where it came from, above the thread, and
                 // links back to the source session.
@@ -1594,63 +1588,77 @@ internal fun ChatScreen(
                     BranchSourceBanner(source = source, onOpenSource = { onOpenSession(it, null) })
                 }
                 Box(modifier = Modifier.weight(1f)) {
-                    when {
-                        // Web's `sessionNotFound` look: the one sentence, a spinner
-                        // turning while it is read; never the failure state's Retry.
-                        sessionNotFound -> SessionNotFound()
-                        state.isInitialLoading && !showWaitingWithHistoryNotice -> ChatSkeleton()
-                        loadFailed && !showWaitingWithHistoryNotice -> LoadFailed(
-                            retrying = state.loadRetrying,
-                            onRetry = viewModel::retry,
-                        )
-                        // Web parity: the visible agent terminal REPLACES the
-                        // transcript (web hides the thread with display:none);
-                        // the composer below stays for chat.
-                        agentTerminalVisible && agentTerminal != null -> AgentTerminalPanel(
-                            viewModel = agentTerminal,
-                            onHide = { agentTerminalVisible = false },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        state.blocks.isEmpty() && !state.hasMore && threadWaiting == null -> EmptyChat()
-                        else -> ChatTranscript(
-                            state = state, paging = historyPaging, jumpToken = jumpToken,
-                            jumpingLatest = jumpingLatest,
-                            onViewport = viewModel::readingViewportChanged,
-                            onLayout = viewModel::historyLaidOut,
-                            foreground = foreground, onTailDisplayed = viewModel::markDisplayed,
-                            onRetryHistory = viewModel::loadOlder,
-                            onJumpToLatest = viewModel::jumpToLatest,
-                            onLoadNewer = viewModel::loadNewer,
-                            listState = transcriptList, readingState = readingState,
-                            messageAggregates = state.messageAggregates,
-                            onShowMessageInfo = { messageInfoBlock = it },
-                            onShareTurn = { shareTurnBlock = it },
-                            // P6s: whether a row MAY be branched from is the row's
-                            // own call (history gate + a message the agent took);
-                            // all this decides is whether the session can branch at
-                            // all (it has a machine).
-                            onBranchMessage = if (state.header.machineId != null) {
-                                { localId, msgId -> branchPoint = localId to msgId }
-                            } else {
-                                null
-                            },
-                            headerHeightPx = headerHeight,
-                            waitingRow = threadWaiting,
-                            targetMessageId = targetMessageId,
-                            targetSearch = targetSearch,
-                            targetVersion = locationVersion,
-                            targetScrollPending = (destination as? LocateTarget.Destination.Message)?.blockId != null,
-                            onTargetConsumed = { viewModel.consumeLocateTarget(locationVersion) },
-                            onOpenWaitingActions = if (threadWaiting != null && threadWaiting.key == waiting.inThread?.key) {
-                                { pendingOpen = true; outlineSheetOpen = false }
-                            } else null,
-                        )
+                    val promptDrawRecorder = remember(state.sessionId) { PromptDrawRecorder.fromLogcatSetting() }
+                    CompositionLocalProvider(LocalPromptDrawRecorder provides promptDrawRecorder) {
+                        when {
+                            // Web's `sessionNotFound` look: the one sentence, a spinner
+                            // turning while it is read; never the failure state's Retry.
+                            sessionNotFound -> SessionNotFound()
+                            state.isInitialLoading && state.blocks.isEmpty() && !showTerminal -> ChatOpeningPlaceholder(
+                                waiting = threadWaiting,
+                                header = state.header,
+                                onOpenWaitingActions = openWaitingActions,
+                            )
+                            loadFailed && threadWaiting == null && !showTerminal -> LoadFailed(
+                                retrying = state.loadRetrying,
+                                onRetry = viewModel::retry,
+                            )
+                            // Web parity: the visible agent terminal REPLACES the
+                            // transcript (web hides the thread with display:none);
+                            // the composer below stays for chat.
+                            agentTerminalVisible && agentTerminal != null -> AgentTerminalPanel(
+                                viewModel = agentTerminal,
+                                onHide = { agentTerminalVisible = false },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            state.blocks.isEmpty() && !state.hasMore && threadWaiting == null && !locatingMessage -> {
+                                EmptyChat()
+                                // A confirmed empty conversation still has a server watermark. Neither the
+                                // loading placeholder nor the pending-only preview is an empty confirmation.
+                                LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
+                                    if (foreground) viewModel.markDisplayed(state.readThroughRevision, state.renderedReadState)
+                                }
+                            }
+                            else -> ChatTranscript(
+                                state = state, paging = historyPaging, jumpToken = jumpToken,
+                                jumpingLatest = jumpingLatest,
+                                onViewport = viewModel::readingViewportChanged,
+                                onLayout = viewModel::historyLaidOut,
+                                foreground = foreground, onTailDisplayed = viewModel::markDisplayed,
+                                onRetryHistory = viewModel::loadOlder,
+                                onJumpToLatest = viewModel::jumpToLatest,
+                                onLoadNewer = viewModel::loadNewer,
+                                listState = transcriptList, readingState = readingState,
+                                messageAggregates = state.messageAggregates,
+                                onShowMessageInfo = { messageInfoBlock = it },
+                                onShareTurn = { shareTurnBlock = it },
+                                // P6s: whether a row MAY be branched from is the row's
+                                // own call (history gate + a message the agent took);
+                                // all this decides is whether the session can branch at
+                                // all (it has a machine).
+                                onBranchMessage = if (state.header.machineId != null) {
+                                    { localId, msgId -> branchPoint = localId to msgId }
+                                } else {
+                                    null
+                                },
+                                headerHeightPx = headerHeight,
+                                waitingRow = threadWaiting,
+                                targetMessageId = targetMessageId,
+                                targetSearch = targetSearch,
+                                targetVersion = locationVersion,
+                                targetScrollPending = (destination as? LocateTarget.Destination.Message)?.blockId != null,
+                                onTargetConsumed = { viewModel.consumeLocateTarget(locationVersion) },
+                                onOpenWaitingActions = openWaitingActions,
+                                locatingMessage = locatingMessage,
+                                onFirstContentDraw = viewModel::noteFirstContentDraw,
+                            )
+                        }
                     }
                     val windowWarning = state.warning?.takeUnless { loadFailed || sessionNotFound || it == CONTEXT_TARGET_UNAVAILABLE_WARNING }
                     val pageLoadError = state.pageLoadError
                     when {
                         locatingMessage -> Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
-                            SyncingTailPill(R.string.chat_search_locating, "chat-search-locating")
+                            SearchLocatingPill()
                         }
                         // Web `messages-page-load-failed`: the notice names the page that failed and its Retry
                         // re-issues that page — backward through the history pump, forward through the forward
@@ -1667,13 +1675,10 @@ internal fun ChatScreen(
                         }
                         // Web `messages-load-failed`: rows are on screen, so the failure is said over them —
                         // and it stays said while its own retry is out (`state.warning` is cleared for the
-                        // attempt, the card is not), instead of trading places with the syncing pill.
+                        // attempt, the card is not). Ordinary tail refreshes stay silent.
                         state.tailLoadFailed -> Box(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
                             DegradedBanner(R.string.chat_load_latest_failed, viewModel::retry)
                         }
-                        !state.isInitialLoading && !loadFailed && state.isSyncingTail &&
-                            state.blocks.isNotEmpty() && state.warning == null ->
-                            Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) { SyncingTailPill() }
                         else -> Unit
                     }
                 }
@@ -1711,7 +1716,7 @@ internal fun ChatScreen(
         onRetry = viewModel::retryIndeterminateMessage,
         onEdit = viewModel::editQueuedMessage,
         onCancel = viewModel::cancelQueuedMessage,
-        composerHeight = with(density) { composerStripHeight.toDp() },
+        composerHeight = { composerStripHeight.toDp() },
         // Read in the layout pass, not in composition: what sits above this
         // overlay (the header, the notices — the session-status fold among them)
         // grows and shrinks, and a padding read here would recompose the whole
@@ -2936,40 +2941,14 @@ private fun searchMatchPositionLabel(matches: InSessionMatches): String {
 }
 
 @Composable
-private fun SyncingTailPill(
-    @androidx.annotation.StringRes label: Int = R.string.chat_syncing_latest_messages,
-    tag: String = "chat-syncing-tail-pill",
-) {
-    val tokens = MaterialTheme.hapiTokens
-    val motion = app.hapi.companion.ui.components.rememberIosPopupMotion(
-        initialScale = 0.92f,
-        initialOffsetY = (-24).dp,
-    )
-    val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
+private fun SearchLocatingPill() {
     Surface(
-        shape = pillShape,
-        color = app.hapi.companion.ui.theme.BerrySurfaceSpec.elevatedSurface(tokens),
-        contentColor = tokens.fg,
-        border = androidx.compose.foundation.BorderStroke(
-            0.5.dp,
-            app.hapi.companion.ui.theme.BerrySurfaceSpec.whisperRim(tokens),
-        ),
-        shadowElevation = 0.dp,
-        modifier = Modifier
-            .graphicsLayer {
-                scaleX = motion.scale
-                scaleY = motion.scale
-                translationY = motion.translationYPx
-                alpha = motion.alpha
-            }
-            .shadow(
-                elevation = 14.dp,
-                shape = pillShape,
-                clip = false,
-                ambientColor = app.hapi.companion.ui.theme.BerrySurfaceSpec.shadowAmbient(tokens),
-                spotColor = app.hapi.companion.ui.theme.BerrySurfaceSpec.shadowSpot(tokens),
-            )
-            .testTag(tag),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 2.dp,
+        shadowElevation = 2.dp,
+        modifier = Modifier.testTag("chat-search-locating"),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2981,7 +2960,7 @@ private fun SyncingTailPill(
                 modifier = Modifier.size(12.dp),
             )
             Text(
-                text = stringResource(label),
+                text = stringResource(R.string.chat_search_locating),
                 style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -3055,31 +3034,20 @@ private fun DegradedBanner(@androidx.annotation.StringRes warningRes: Int, onRet
  * the right, a code block with its own header — rather than a spinner in the
  * middle of an empty screen.
  *
- * Nothing moves. A turning indicator says "wait" and nothing else; a still
- * sketch of the page that is coming says what is arriving, and the reader's eye
- * is already where the first row will be when it lands. The whole thing fades in
- * once (no shimmer, no pulse) so that it appears as a page settling rather than
- * as a flash of grey, and it is one accessibility node — "Loading messages…" —
- * because none of these boxes is anything to read.
+ * It is visible immediately and stays still until readable rows replace it.
+ * The shapes are one accessibility node — "Loading messages…" — because none
+ * of the boxes is anything to read.
  */
 @Composable
 internal fun ChatSkeleton(modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
     val colors = MaterialTheme.hapi
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
-    val fade by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(durationMillis = SKELETON_FADE_MS),
-        label = "chat-skeleton-fade",
-    )
     val loading = stringResource(R.string.chat_loading_messages)
     // The transcript's own box: 12dp at either side, the first message 12 under
     // the top (TRANSCRIPT_VERTICAL_PADDING_DP), messages 12 apart.
     Column(
         modifier = modifier
             .fillMaxSize()
-            .alpha(fade)
             .semantics(mergeDescendants = true) { contentDescription = loading }
             .testTag("chat-skeleton"),
     ) {
@@ -3149,9 +3117,6 @@ internal fun ChatSkeleton(modifier: Modifier = Modifier) {
         }
     }
 }
-
-/** How long the skeleton takes to fade in: a settle, not an entrance. */
-internal const val SKELETON_FADE_MS = 220
 
 /** Paragraph lines of the skeleton — the widths of a paragraph's lines, as fractions. */
 @Composable

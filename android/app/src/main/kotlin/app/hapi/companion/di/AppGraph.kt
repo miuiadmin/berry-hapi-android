@@ -60,6 +60,7 @@ import app.hapi.companion.feature.share.ShareHandoff
 import app.hapi.companion.feature.share.ShareInbox
 import app.hapi.companion.feature.share.SharedInput
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import app.hapi.data.push.EncryptedPrefsPushIdentityStore
 import app.hapi.data.update.UpdateChecker
 import app.hapi.data.update.UpdateDownloader
@@ -75,6 +76,7 @@ import app.hapi.data.auth.EncryptedPrefsCredentialStore
 import app.hapi.data.auth.HubRegistry
 import app.hapi.data.auth.HubRegistryStorage
 import app.hapi.data.auth.HubUrls
+import app.hapi.data.clock.MonotonicClock
 import app.hapi.data.push.ApiPushDeviceGateway
 import app.hapi.data.push.DeviceRegistrar
 import app.hapi.data.push.PushActionRunner
@@ -679,6 +681,12 @@ class AppGraph(context: Context) {
                     sessionExportFormatStore = sessionExportFormatStore,
                     telemetryDevice = telemetryDeviceIdentity.device(),
                     telemetryAppVersion = telemetryVersion,
+                    // The single production monotonic source, named here rather than
+                    // inherited from a default: a boot uptime that counts through deep
+                    // sleep (`MonotonicClock` — `SystemClock.elapsedRealtime()`). Every
+                    // clock under this graph reads this one, and a test that forgets
+                    // to wire its own gets a compile error instead of a silent zero.
+                    nowMs = MonotonicClock::nowMs,
                 ).also { graph ->
                     // A hub activated while backgrounded must not burn retries.
                     if (!isForeground) graph.setLifecycleForeground(false)
@@ -745,11 +753,35 @@ class AppGraph(context: Context) {
      * Process lifecycle input (`ProcessLifecycleOwner` via `HapiApp`):
      * forwarded to the active hub's SSE engine (retry deferral / stale-socket
      * rebuild) and visibility reporter (`POST /api/visibility`).
+     *
+     * Going to the background also writes the hub's pending snapshots
+     * ([HubGraph.setLifecycleForeground] → `HubGraph.flushPersistence`): the session list's
+     * `sessions.json` may be up to one debounce (500 ms) behind the last state change, and a
+     * process swiped away inside that window restores the list as it was *before* it (2026-12-12
+     * audit, A — iOS flushes from `enterBackground()`, Android had no caller at all).
      */
     fun setForeground(foreground: Boolean) {
         isForeground = foreground
         mutableActiveHubGraph.value?.setLifecycleForeground(foreground)
         if (foreground) refreshBadgeEnvironment()
+    }
+
+    /**
+     * Writes the active hub's pending snapshots now — the low-memory half of the background flush,
+     * called from `HapiApp.onTrimMemory` / `onLowMemory`, where the process may be reaped before
+     * the next lifecycle event ever arrives.
+     */
+    fun flushPersistence() {
+        val hub = mutableActiveHubGraph.value ?: return
+        scope.launch {
+            try {
+                hub.flushPersistence()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                // A failed snapshot write only costs the next cold start.
+            }
+        }
     }
 
     private companion object {

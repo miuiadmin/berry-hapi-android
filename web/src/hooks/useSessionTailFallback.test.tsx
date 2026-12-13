@@ -1,0 +1,220 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { QueryClient } from '@tanstack/react-query'
+import type { SyncEvent } from '@/types/api'
+import {
+    SESSION_TAIL_BUSY_TICK_MS,
+    SESSION_TAIL_IDLE_MIN_GAP_MS,
+    useSessionTailFallback
+} from './useSessionTailFallback'
+import {
+    activateMessageWindow,
+    clearMessageWindow,
+    getMessageWindowEpoch,
+    ingestIncomingMessages,
+    rewindMessageWindow,
+    syncTailMessages
+} from '@/lib/windowStoreBridge'
+
+vi.mock('@/lib/windowStoreBridge', () => ({
+    activateMessageWindow: vi.fn(),
+    clearMessageWindow: vi.fn(),
+    getMessageWindowEpoch: vi.fn(),
+    ingestIncomingMessages: vi.fn(),
+    rewindMessageWindow: vi.fn(),
+    syncTailMessages: vi.fn((): Promise<void> => Promise.resolve())
+}))
+
+const api = {} as Parameters<typeof useSessionTailFallback>[0]['api']
+
+function messageReceived(sessionId: string, messageId: string): SyncEvent {
+    return {
+        type: 'message-received',
+        sessionId,
+        message: {
+            id: messageId,
+            seq: 5,
+            createdAt: 123,
+            content: { role: 'agent', content: { type: 'text', text: 'hi' } }
+        }
+    } as unknown as SyncEvent
+}
+
+describe('useSessionTailFallback', () => {
+    const queryClient = { getQueryData: vi.fn() } as unknown as QueryClient
+
+    beforeEach(() => {
+        vi.clearAllMocks()
+        vi.mocked(getMessageWindowEpoch).mockReturnValue(1)
+        vi.mocked(queryClient.getQueryData).mockReturnValue(undefined)
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    function render(sessionId: string | null, sseConnected = false) {
+        return renderHook(
+            ({ id, connected }) => useSessionTailFallback({ api, sessionId: id, queryClient, sseConnected: connected }),
+            { initialProps: { id: sessionId, connected: sseConnected } }
+        )
+    }
+
+    it('ingests message-received for the selected session once its window exists', () => {
+        const { result } = render('sess-1')
+        act(() => {
+            result.current(messageReceived('sess-1', 'm-1'))
+        })
+
+        expect(ingestIncomingMessages).toHaveBeenCalledWith('sess-1', [
+            expect.objectContaining({ id: 'm-1' })
+        ])
+    })
+
+    it('does not seed a window that was never opened', () => {
+        vi.mocked(getMessageWindowEpoch).mockReturnValue(null)
+        const { result } = render('sess-1')
+        act(() => {
+            result.current(messageReceived('sess-1', 'm-1'))
+        })
+
+        expect(ingestIncomingMessages).not.toHaveBeenCalled()
+    })
+
+    it('ignores events for other sessions', () => {
+        const { result } = render('sess-1')
+        act(() => {
+            result.current(messageReceived('sess-other', 'm-1'))
+        })
+
+        expect(ingestIncomingMessages).not.toHaveBeenCalled()
+    })
+
+    it('applies rewind invalidations and resyncs the tail', () => {
+        const { result } = render('sess-1')
+        act(() => {
+            result.current({
+                type: 'messages-invalidated',
+                sessionId: 'sess-1',
+                reason: 'rewind',
+                truncateFromLocalId: 'local-9'
+            } as unknown as SyncEvent)
+        })
+
+        expect(rewindMessageWindow).toHaveBeenCalledWith('sess-1', 'local-9')
+        expect(syncTailMessages).toHaveBeenCalledWith(api, 'sess-1')
+        // The window kept its rows: nothing to reconcile.
+        expect(activateMessageWindow).not.toHaveBeenCalled()
+    })
+
+    it('clears the window on non-rewind invalidations', () => {
+        const { result } = render('sess-1')
+        act(() => {
+            result.current({ type: 'messages-invalidated', sessionId: 'sess-1' } as unknown as SyncEvent)
+        })
+
+        expect(clearMessageWindow).toHaveBeenCalledWith('sess-1')
+        expect(syncTailMessages).toHaveBeenCalledWith(api, 'sess-1')
+    })
+
+    it("arms the open's reconcile before the resync that rebuilds a cleared window", () => {
+        // A rewind from elsewhere (the CLI, another device) clears the window while the stream stays
+        // connected: the rebuild's first page is twenty rows, and only the open's own reconcile asks for
+        // the page behind them. Without it the window stayed at twenty rows until the user left and returned.
+        const { result } = render('sess-1')
+        act(() => {
+            result.current({ type: 'messages-invalidated', sessionId: 'sess-1', reason: 'rewind' } as unknown as SyncEvent)
+        })
+
+        expect(clearMessageWindow).toHaveBeenCalledTimes(1)
+        expect(activateMessageWindow).toHaveBeenCalledWith('sess-1', { reconcileAfterFirstPage: true })
+        expect(syncTailMessages).toHaveBeenCalledWith(api, 'sess-1')
+    })
+
+    describe('fallback ticker', () => {
+        beforeEach(() => {
+            vi.useFakeTimers()
+        })
+
+        function sessionRow(active: boolean, thinking: boolean) {
+            return { sessions: [{ id: 'sess-1', active, thinking }] }
+        }
+
+        it('syncs every 10s tick while SSE is down and the session is actively thinking', () => {
+            vi.mocked(queryClient.getQueryData).mockReturnValue(sessionRow(true, true))
+            render('sess-1', false)
+
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+
+            expect(syncTailMessages).toHaveBeenCalledTimes(2)
+            expect(syncTailMessages).toHaveBeenCalledWith(api, 'sess-1', { ensureAfterCurrent: true })
+        })
+
+        it('throttles online-but-not-thinking (active && !thinking) sessions to 30s', () => {
+            vi.mocked(queryClient.getQueryData).mockReturnValue(sessionRow(true, false))
+            render('sess-1', false)
+
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(1)
+
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(1)
+
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_IDLE_MIN_GAP_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(2)
+        })
+
+        it('skips 10s fallback polling when SSE is healthy outside the wake grace window', () => {
+            vi.mocked(queryClient.getQueryData).mockReturnValue(sessionRow(true, true))
+            render('sess-1', true)
+
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS * 4) })
+            expect(syncTailMessages).not.toHaveBeenCalled()
+
+            // Returning to foreground triggers immediate resync + opens wake grace window.
+            act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(1)
+
+            // 10s inside wake grace window allows one safety-net sync.
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(2)
+
+            // Once wake grace window (15s) expires while SSE is healthy, polling stops again.
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS * 3) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(2)
+        })
+
+        it('throttles idle sessions to the idle gap', () => {
+            vi.mocked(queryClient.getQueryData).mockReturnValue(sessionRow(false, false))
+            render('sess-1')
+
+            // First visible tick fires (no sync has happened yet).
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(1)
+
+            // Further ticks inside the idle gap are held.
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(1)
+
+            // Past the 30s idle gap the next tick syncs again.
+            act(() => { vi.advanceTimersByTime(SESSION_TAIL_IDLE_MIN_GAP_MS) })
+            expect(syncTailMessages).toHaveBeenCalledTimes(2)
+        })
+
+        it('skips ticks while the tab is hidden', () => {
+            vi.mocked(queryClient.getQueryData).mockReturnValue(sessionRow(true, true))
+            const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get')
+            visibilitySpy.mockReturnValue('hidden')
+            try {
+                render('sess-1')
+                act(() => { vi.advanceTimersByTime(SESSION_TAIL_BUSY_TICK_MS * 3) })
+                expect(syncTailMessages).not.toHaveBeenCalled()
+            } finally {
+                visibilitySpy.mockRestore()
+            }
+        })
+    })
+})

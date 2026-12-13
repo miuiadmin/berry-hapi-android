@@ -1,0 +1,228 @@
+# Daily upstream sync into this fork's long-lived customization line.
+#
+# Branch model (2026-10-23):
+#   stack (default) = upstream main merged with this fork's customizations
+#                     (our picked/ported commits + CI/install files). ALL
+#                     releases — rolling `latest` and pinned vNN-stack tags —
+#                     build from it. This workflow merges tiann/hapi main into
+#                     stack daily; the rolling build.yml cron (~06:43) then
+#                     republishes `latest` from the merged line.
+#   main            = frozen legacy (pre-2026-10-23 rolling-build source).
+#                     Deliberately no longer synced or built.
+#
+# The merge discards upstream .github/workflows changes BEFORE committing: the
+# Actions GITHUB_TOKEN cannot push workflow-file changes (see the 08-15/08-16
+# incidents) and this fork manages its own workflow set. Clean merges auto-push
+# (note: GITHUB_TOKEN pushes never re-trigger workflows — the daily build cron
+# picks the result up instead).
+#
+# A merge that conflicts pushes nothing, and is said so (2026-12-01): until then
+# the job went red and nobody was told, and 16 of 18 runs had failed that way
+# in sixteen days. The conflicted files are written up in an issue of this
+# repository — one issue while it lasts, a comment for each day it goes on —
+# and a Telegram message goes out when the two TG_* secrets are set. The job
+# still fails: the merge is for a person to do.
+name: sync-upstream
+
+on:
+  schedule:
+    # daily ~06:37 UTC (off the :00/:30 marks)
+    - cron: '37 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+# NOTE: there is NO "workflows" permission key for GITHUB_TOKEN in workflow YAML
+# (it parsed-fail → this workflow stopped registering/scheduling 08-15). Actions
+# tokens can never push .github/workflows changes — so the merge step below
+# DISCARDS any upstream workflow-file changes instead.
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: stack
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: configure git
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: fetch upstream
+        run: |
+          git remote add upstream https://github.com/tiann/hapi.git
+          git fetch upstream main
+
+      - name: merge upstream/main into stack
+        id: merge
+        run: |
+          set -eu
+          BEFORE=$(git rev-parse HEAD)
+          echo "upstream=$(git rev-parse --short upstream/main)" >> "$GITHUB_OUTPUT"
+          # The merge's own exit status is kept — it used to be thrown away with
+          # `|| true`. A conflict is neither "nothing to do" nor a clean merge: it
+          # leaves nothing committed, is written up by the next step, and the job
+          # fails after that.
+          set +e
+          git merge upstream/main --no-commit --no-ff
+          MERGE_STATUS=$?
+          set -e
+          if [ -z "$(git rev-parse -q --verify MERGE_HEAD)" ]; then
+            # No merge was started: the lines are already up to date, or git refused outright.
+            if [ "$MERGE_STATUS" -ne 0 ]; then
+              echo "::error::git merge did not start (exit $MERGE_STATUS); the log above says why"
+              exit 1
+            fi
+            echo "stack: already up to date"
+            exit 0
+          fi
+          # Upstream's changes to workflow files are dropped BEFORE the conflicts
+          # are counted (2026-12-12). They are dropped after a clean merge either
+          # way — the Actions GITHUB_TOKEN cannot push .github/workflows/* changes
+          # (root cause of the 08-13/08-14 sync failures) and this fork owns its
+          # workflow set — but a CONFLICTING workflow file used to be counted as a
+          # conflict all the same, and it was the one kind of conflict this job
+          # could resolve by itself. It could not: a merge whose only conflicts
+          # were workflow files was aborted and written up as a conflict to merge
+          # by hand.
+          #
+          # Each one is resolved to what this fork has (HEAD's copy, or a delete
+          # when the fork has no such file and upstream only added it).
+          git diff --name-only --diff-filter=U > "$RUNNER_TEMP/unmerged.txt"
+          DROPPED=0
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            case "$path" in
+              .github/workflows/*)
+                if git cat-file -e "HEAD:$path" 2>/dev/null; then
+                  git checkout HEAD -- "$path"
+                else
+                  git rm -q -f --ignore-unmatch "$path"
+                fi
+                DROPPED=$((DROPPED + 1))
+                ;;
+            esac
+          done < "$RUNNER_TEMP/unmerged.txt"
+          if [ "$DROPPED" -gt 0 ]; then
+            echo "dropped upstream's conflicting changes to $DROPPED workflow file(s); this fork's workflow set is kept"
+            echo "dropped=$DROPPED" >> "$GITHUB_OUTPUT"
+          fi
+          # What is still unmerged is the merge a person has to do. Everything the
+          # job can settle on its own has been settled above.
+          CONFLICTED=$(git diff --name-only --diff-filter=U)
+          if [ -n "$CONFLICTED" ]; then
+            {
+              echo "conflicted=true"
+              echo "before=$BEFORE"
+              echo "count=$(printf '%s\n' "$CONFLICTED" | wc -l | tr -d ' ')"
+            } >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$CONFLICTED" > "$RUNNER_TEMP/conflicted.txt"
+            echo "::error::upstream/main conflicts with stack in $(printf '%s\n' "$CONFLICTED" | wc -l | tr -d ' ') file(s) other than .github/workflows (which were dropped). Nothing was pushed; the issue this run writes lists them."
+            git merge --abort
+            exit 0
+          fi
+          if ! git diff --cached --name-only | grep -q '^\.github/workflows/'; then
+            git commit --no-edit
+          else
+            git checkout HEAD -- .github/workflows/
+            # also drop NEW workflow files upstream may have added
+            for f in $(git diff --cached --name-only --diff-filter=A | grep '^\.github/workflows/' || true); do
+              git rm --cached -q "$f" && rm -f "$f"
+            done
+            git diff --cached --quiet && { echo "merge was workflow-only; nothing to do"; git merge --abort 2>/dev/null || true; exit 0; } || true
+            git commit --no-edit
+          fi
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" != "$AFTER" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "stack advanced: $BEFORE -> $AFTER (workflow-file changes discarded)"
+          fi
+
+      - name: A conflict is written up in an issue, then the job fails
+        if: steps.merge.outputs.conflicted == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The checkout has two remotes by now (this step runs after `git remote add upstream`),
+          # and gh takes `upstream` for the repository when there is one: without this the label
+          # and the issue were asked of tiann/hapi, and refused (2026-12-01, twice).
+          GH_REPO: ${{ github.repository }}
+          BEFORE: ${{ steps.merge.outputs.before }}
+          UPSTREAM: ${{ steps.merge.outputs.upstream }}
+          COUNT: ${{ steps.merge.outputs.count }}
+          # How many of upstream's workflow files were dropped before the count
+          # above was taken (0 when none conflicted).
+          WORKFLOWS_DROPPED: ${{ steps.merge.outputs.dropped }}
+          # Optional: with both set, the same word goes to Telegram.
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          set -eu
+          TITLE='Upstream sync: stack conflicts with tiann/hapi main, and needs a merge by hand'
+          BODY="$RUNNER_TEMP/sync-conflict.md"
+          {
+            echo "The daily sync could not merge \`upstream/main\` (\`$UPSTREAM\`) into \`stack\` (\`$BEFORE\`): $COUNT file(s) conflict. Nothing was committed and nothing was pushed, so the fork stays on what it had until someone merges by hand."
+            echo
+            # What the job already settled by itself, so that the list below is the
+            # work a person actually has: upstream's workflow files never reach this
+            # fork (the Actions token cannot push them), and they are dropped before
+            # the conflicts are counted.
+            if [ "${WORKFLOWS_DROPPED:-0}" -gt 0 ]; then
+              echo "\`${WORKFLOWS_DROPPED}\` of upstream's changes under \`.github/workflows/\` were dropped before this list was counted: this fork keeps its own workflow set, and a merge carrying them cannot be pushed by the Actions token anyway. They are not conflicts to resolve."
+              echo
+            fi
+            echo 'To do it: in a checkout of this repository, `git fetch upstream && git merge upstream/main`; resolve the files below, run the gates, push `stack`. Then close this issue.'
+            echo
+            echo "<details><summary>$COUNT conflicted file(s)</summary>"
+            echo
+            sed 's|^|- `|; s|$|`|' "$RUNNER_TEMP/conflicted.txt"
+            echo
+            echo '</details>'
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$BODY"
+          # The label is a convenience. On its first run (2026-12-01) it could not be made and the
+          # issue was not opened either; the issue no longer depends on it.
+          if gh label create upstream-sync --color D93F0B --description 'The daily sync could not merge upstream main into stack' 2> "$RUNNER_TEMP/label.err"; then
+            LABEL=upstream-sync
+          else
+            echo "::warning::could not make the label upstream-sync: $(tr '\n' ' ' < "$RUNNER_TEMP/label.err" | cut -c1-200)"
+            LABEL=$(gh label list --search upstream-sync --json name --jq '.[] | select(.name == "upstream-sync") | .name' 2>/dev/null | head -n 1)
+          fi
+          NUMBER=$(gh issue list --state open --limit 100 --json number,title | jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .number' | head -n 1)
+          if [ -n "$NUMBER" ]; then
+            gh issue comment "$NUMBER" --body-file "$BODY"
+          elif [ -n "$LABEL" ]; then
+            NUMBER=$(gh issue create --title "$TITLE" --label "$LABEL" --body-file "$BODY" | sed -E 's|.*/issues/([0-9]+).*|\1|')
+          else
+            NUMBER=$(gh issue create --title "$TITLE" --body-file "$BODY" | sed -E 's|.*/issues/([0-9]+).*|\1|')
+          fi
+          # Where it was written up, if anywhere.
+          WRITTEN=""
+          if [ -n "$NUMBER" ]; then WRITTEN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/issues/$NUMBER"; fi
+          if [ -n "${TG_BOT_TOKEN:-}" ] && [ -n "${TG_CHAT_ID:-}" ]; then
+            curl -fsS -m 20 -o /dev/null -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT_ID}" \
+              --data-urlencode "text=hapi fork: the daily upstream sync hit conflicts (${COUNT} file(s)) and pushed nothing. $WRITTEN" \
+              || echo '::warning::Telegram could not be reached'
+          fi
+          if [ -z "$NUMBER" ]; then
+            # A fork has its issues off until they are turned on in its settings (2026-12-01: three
+            # runs by hand before this was why), and then Telegram is the only way the word goes out.
+            echo "::error::upstream/main conflicts with stack in ${COUNT} file(s), and no issue was written: the lines above say why. Nothing was committed and nothing was pushed."
+            exit 1
+          fi
+          echo "::error::upstream/main conflicts with stack in ${COUNT} file(s): $WRITTEN. Nothing was committed and nothing was pushed."
+          exit 1
+
+      - name: push stack
+        if: steps.merge.outputs.changed == 'true'
+        run: git push origin stack

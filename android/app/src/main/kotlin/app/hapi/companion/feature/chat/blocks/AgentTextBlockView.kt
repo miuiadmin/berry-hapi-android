@@ -1,9 +1,5 @@
 package app.hapi.companion.feature.chat.blocks
 
-import android.graphics.RuntimeShader
-import android.os.Build
-import android.view.HapticFeedbackConstants
-import android.view.View
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,13 +18,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import app.hapi.companion.ui.markdown.markdownReadingBodyStyle
 import app.hapi.companion.ui.components.Text
-import app.hapi.companion.ui.components.rememberLoopFraction
-import app.hapi.companion.ui.components.rememberPulseAlpha
-import app.hapi.companion.ui.components.rememberSpinnerTurns
+import app.hapi.companion.ui.components.FullTextAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -41,12 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -61,16 +53,19 @@ import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.LocalChatInteractions
 import app.hapi.companion.feature.chat.LocalChatSettings
-import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
+import app.hapi.companion.feature.chat.MessagePageBudget
+import app.hapi.companion.feature.chat.TextBudget
+import app.hapi.companion.feature.chat.ToolPageBudget
+import app.hapi.companion.feature.chat.firstSearchMatchOffset
+import app.hapi.companion.feature.chat.readTextPage
+import app.hapi.companion.feature.chat.textPageEnd
 import app.hapi.companion.ui.markdown.LocalMarkdownStreaming
 import app.hapi.companion.ui.markdown.Markdown
+import app.hapi.companion.ui.markdown.MarkdownDocument
 import app.hapi.companion.ui.markdown.MarkdownMetrics
 import app.hapi.companion.ui.markdown.MarkdownStreaming
 import app.hapi.companion.ui.markdown.headingMetrics
-import app.hapi.companion.ui.markdown.markdownReadingBodyStyle
-import app.hapi.companion.ui.markdown.stabilizeStreamingMarkdown
-import app.hapi.companion.ui.theme.HapiPalette
-import app.hapi.companion.ui.theme.LocalHapiTypeStyles
+import app.hapi.companion.ui.markdown.rememberMarkdownDocument
 import app.hapi.protocol.markdown.MarkdownTransforms
 import app.hapi.protocol.markdown.MathBlockNode
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -91,16 +86,28 @@ import app.hapi.protocol.chat.NotifySummaryParser
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import app.hapi.companion.ui.theme.LocalHapiTypeStyles
 import app.hapi.companion.feature.chat.SearchMatchTarget
 import app.hapi.companion.feature.chat.searchMatchRanges
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 // ── the transcript's tail, and a search jump's word ─────────────────────────
 
@@ -162,89 +169,14 @@ internal fun highlightSearchMatches(
 /** Web `ShimmerDot`: the pulse beside "Reasoning" while its part is still being written. */
 @Composable
 internal fun StreamingPulseDot(modifier: Modifier = Modifier, tint: Color) {
-    val alpha = rememberPulseAlpha(
-        label = "reasoning-pulse",
-        from = 1f,
-        to = 0.2f,
-        periodMillis = 900,
+    val transition = rememberInfiniteTransition(label = "reasoning-pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse),
+        label = "reasoning-pulse-alpha",
     )
     Box(modifier.size(6.dp).clip(CircleShape).background(tint.copy(alpha = alpha)).testTag("reasoning-streaming"))
-}
-
-private const val REASONING_AURORA_AGSL = """
-uniform float2 iResolution;
-uniform float iTime;
-uniform half4 iColorA;
-uniform half4 iColorB;
-uniform half4 iColorC;
-half4 main(float2 fragCoord) {
-    float2 uv = fragCoord / max(iResolution, float2(1.0));
-    float phase = iTime * 6.2831853;
-    float wave = 0.5 + 0.5 * sin(uv.x * 5.0 - phase);
-    float glow = 0.5 + 0.5 * cos(uv.x * 3.0 + phase * 0.7);
-    half4 ab = mix(iColorA, iColorB, half(wave));
-    return mix(ab, iColorC, half(glow * 0.55));
-}
-"""
-
-private fun createReasoningAuroraShader(): Any? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-    return runCatching { RuntimeShader(REASONING_AURORA_AGSL) }.getOrNull()
-}
-
-private fun performReasoningTickHaptic(view: View) {
-    runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
-}
-
-/**
- * 1.5dp aurora light ribbon along the top edge of a live streaming reasoning
- * card (API 33+ AGSL RuntimeShader with linearGradient fallback; zero rotation;
- * static under reduced motion; completely unmounted once streaming finishes).
- */
-@Composable
-private fun ReasoningAuroraTopBar(modifier: Modifier = Modifier) {
-    val isDark = MaterialTheme.hapi.isDark
-    val phase = rememberLoopFraction(label = "reasoning-aurora", periodMillis = 2_400)
-    val shader = remember { createReasoningAuroraShader() }
-    val colorA = HapiPalette.blue500.copy(alpha = if (isDark) 0.90f else 0.78f)
-    val colorB = HapiPalette.sky500.copy(alpha = if (isDark) 0.85f else 0.68f)
-    val colorC = Color(0xFF7C3AED).copy(alpha = if (isDark) 0.80f else 0.62f)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(1.5.dp)
-            .drawWithCache {
-                onDrawBehind {
-                    val shaderBrush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader is RuntimeShader) {
-                        runCatching {
-                            shader.setFloatUniform("iResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-                            shader.setFloatUniform("iTime", phase)
-                            shader.setFloatUniform("iColorA", colorA.red, colorA.green, colorA.blue, colorA.alpha)
-                            shader.setFloatUniform("iColorB", colorB.red, colorB.green, colorB.blue, colorB.alpha)
-                            shader.setFloatUniform("iColorC", colorC.red, colorC.green, colorC.blue, colorC.alpha)
-                            ShaderBrush(shader)
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                    val drewShader = shaderBrush != null && runCatching {
-                        drawRect(brush = shaderBrush)
-                    }.isSuccess
-                    if (!drewShader) {
-                        val shift = size.width * (phase - 0.5f) * 1.6f
-                        runCatching {
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(colorA, colorB, colorC, colorA),
-                                    start = Offset(shift, 0f),
-                                    end = Offset(shift + size.width, 0f),
-                                ),
-                            )
-                        }
-                    }
-                }
-            },
-    )
 }
 
 /**
@@ -254,6 +186,80 @@ private fun ReasoningAuroraTopBar(modifier: Modifier = Modifier) {
  * test tags and the seam spacers are keyed by.
  */
 internal data class ProseChunk(val text: String, val isTail: Boolean)
+
+/** Immutable view over the completed paragraphs and at most one live tail. */
+internal class StreamingProsePlan internal constructor(
+    val completed: List<ProseChunk>,
+    val tail: ProseChunk?,
+) : AbstractList<ProseChunk>(), RandomAccess {
+    override val size: Int get() = completed.size + if (tail == null) 0 else 1
+
+    override fun get(index: Int): ProseChunk = when {
+        index == completed.size && tail != null -> tail
+        else -> completed[index]
+    }
+}
+
+/**
+ * An append-only update rescans the previous live tail plus new text. Its plan
+ * shares the immutable completed paragraph list instead of copying that list on
+ * every token. Only completing a new paragraph replaces the prefix.
+ */
+internal class StreamingProseChunksCache {
+    private var source = ""
+    private var plan = whole("")
+    private var hasReferenceDefinition = false
+    private var wasStreaming = false
+
+    fun update(text: String, streaming: Boolean): StreamingProsePlan {
+        if (text == source && streaming == wasStreaming) return plan
+        val appended = streaming && wasStreaming && text.startsWith(source)
+        val oldTail = plan.tail?.text.orEmpty()
+        val next = when {
+            !streaming || text.isEmpty() -> {
+                hasReferenceDefinition = false
+                whole(text)
+            }
+            // The definition matcher has no end anchor: appending never invalidates a known match.
+            appended && hasReferenceDefinition -> whole(text)
+            appended && oldTail.isNotEmpty() && oldTail.first() !in "\r\n" -> append(text, oldTail)
+            else -> {
+                hasReferenceDefinition = MarkdownTransforms.hasReferenceDefinitionLine(text)
+                if (hasReferenceDefinition) whole(text)
+                else project(text, emptyList(), MarkdownTransforms.splitStreamingMarkdownBlocks(text))
+            }
+        }
+        source = text
+        wasStreaming = streaming
+        plan = next
+        return next
+    }
+
+    private fun append(text: String, oldTail: String): StreamingProsePlan {
+        val delta = text.substring(source.length)
+        val referenceCandidate = delta.contains("]:") || (source.endsWith(']') && delta.startsWith(':'))
+        if (referenceCandidate && MarkdownTransforms.hasReferenceDefinitionLine(text)) {
+            hasReferenceDefinition = true
+            return whole(text)
+        }
+        return project(text, plan.completed, MarkdownTransforms.splitStreamingMarkdownBlocks(oldTail + delta))
+    }
+
+    private fun project(
+        text: String,
+        prefix: List<ProseChunk>,
+        split: MarkdownTransforms.StreamingMarkdownBlocks,
+    ): StreamingProsePlan {
+        if (prefix.isEmpty() && split.completedBlocks.isEmpty()) return whole(text)
+        val completed = if (split.completedBlocks.isEmpty()) prefix else buildList(prefix.size + split.completedBlocks.size) {
+            addAll(prefix)
+            split.completedBlocks.forEach { add(ProseChunk(it, isTail = false)) }
+        }
+        return StreamingProsePlan(completed, split.tailBlock.takeIf { it.isNotEmpty() }?.let { ProseChunk(it, isTail = true) })
+    }
+
+    private fun whole(text: String) = StreamingProsePlan(emptyList(), ProseChunk(text, isTail = true))
+}
 
 /**
  * The pieces a message is drawn as (web `splitStreamingMarkdownBlocks` +
@@ -293,65 +299,72 @@ internal fun streamingProseChunks(text: String, streaming: Boolean): List<ProseC
 @Composable
 fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
     val showSummary = LocalChatInteractions.current?.showSessionSummaryInChat == true
-    val split = remember(block.text) { NotifySummaryParser.splitNotifySummary(block.text) }
-    val displayMarkdown = remember(block.text, split) {
-        split?.visibleText ?: NotifySummaryParser.stripNotifySummaryFooter(block.text)
+    val prose = remember(block.text, showSummary) {
+        NotifySummaryParser.displayProse(block.text, includeSummary = showSummary)
     }
-    val footerSummary = if (showSummary) split?.summary else null
+    val displayMarkdown = prose.visibleText
+    val footerSummary = prose.summary
     // A part the agent is still writing (P7a): the markdown pass holds a mermaid
     // fence whose closer has not arrived at its source instead of asking mermaid
     // to parse half a diagram (web `MermaidStreamingContext`).
     val streaming = block.id in LocalStreamingBlocks.current
-    val chunks = remember(displayMarkdown, streaming) { streamingProseChunks(displayMarkdown, streaming) }
+    // A settled document past every reading budget of the page kind is a
+    // document, not a bubble: it pages (see [AgentProsePages]). Live text
+    // never folds — the transcript's tail follows the words as they arrive.
+    val folded = !streaming && remember(displayMarkdown) { !fitsAgentProseInline(displayMarkdown) }
+    // The folded document is never split into streaming pieces: building
+    // chunks the pager will not draw would only walk the whole text for
+    // nothing.
+    val chunks = if (folded) emptyList() else {
+        // Leaving composition also releases the old streaming prefix once a long row folds.
+        val chunkCache = remember(block.id) { StreamingProseChunksCache() }
+        chunkCache.update(displayMarkdown, streaming)
+    }
     // The tail's own fence state: a live fence waits for its closer, and a fence
     // that is already closed (a finished block) draws as it always does.
     val tailChunk = chunks.lastOrNull()?.takeIf { it.isTail }
     val unclosedFence = remember(tailChunk?.text, streaming) {
         streaming && tailChunk != null && MarkdownTransforms.hasUnclosedTrailingFence(tailChunk.text)
     }
-    val typeStyles = LocalHapiTypeStyles.current
-    val readingTypeStyles = remember(typeStyles) {
-        typeStyles.copy(body = markdownReadingBodyStyle(typeStyles.body))
-    }
     Column(modifier = modifier.fillMaxWidth()) {
         if (displayMarkdown.isNotEmpty() || footerSummary == null) {
-            // The assistant's prose is the reader's to select and copy in part
-            // (web `markdown-text`, an ordinary selectable body): links keep
-            // their own taps inside it, and nothing outside it is wrapped.
-            CompositionLocalProvider(LocalHapiTypeStyles provides readingTypeStyles) {
+            if (folded) {
+                // The reader's to page through, select and copy a part at a
+                // time (the whole original stays under the pager: its
+                // [FullTextAction] copies it, the parts walk it, and a search
+                // jump opens the part its word starts on).
+                AgentProsePages(displayMarkdown, block.id)
+            } else {
+                // The assistant's prose is the reader's to select and copy in part
+                // (web `markdown-text`, an ordinary selectable body): links keep
+                // their own taps inside it, and nothing outside it is wrapped.
                 SelectionContainer(modifier = Modifier.testTag("agent-text-selectable")) {
                     Column(Modifier.fillMaxWidth()) {
+                        var previousEnd: Node? = null
                         chunks.forEachIndexed { index, chunk ->
-                            if (index > 0) {
-                                // The split took the blank line between two blocks with
-                                // it; the seam puts the same gap back, so the message
-                                // lays out exactly as it would have unsplit.
-                                val gap = remember(chunks[index - 1].text, chunk.text) {
-                                    streamingSeamGap(chunks[index - 1].text, chunk.text)
+                            val above = previousEnd
+                            previousEnd = key(index) {
+                                val live = streaming && chunk.isTail
+                                val parsed = rememberMarkdownDocument(chunk.text, streamingNow = live)
+                                // A cold row draws source as a paragraph. Once the queued tree arrives,
+                                // both spacing and body use that same visible tree in the same composition.
+                                val fallback = UnparsedProseEdge.takeIf { parsed == null && chunk.text.isNotBlank() }
+                                val below = parsed?.document?.firstChild ?: fallback
+                                if (index > 0) {
+                                    val gap = remember(above, below) { streamingBlockGap(above, below) }
+                                    Spacer(Modifier.height(gap).fillMaxWidth().testTag("agent-text-seam-$index"))
                                 }
-                                Spacer(Modifier.height(gap).fillMaxWidth().testTag("agent-text-seam-$index"))
-                            }
-                            val isLiveTail = streaming && chunk.isTail
-                            val chunkMarkdown = remember(chunk.text, isLiveTail) {
-                                stabilizeStreamingMarkdown(chunk.text, streaming = isLiveTail)
-                            }
-                            // Only the tail is live: a finished block is settled text,
-                            // and telling the mermaid pass otherwise would make it wait
-                            // for a closer that has already arrived.
-                            CompositionLocalProvider(
-                                LocalMarkdownStreaming provides MarkdownStreaming(
-                                    isStreaming = isLiveTail,
-                                    hasUnclosedFence = unclosedFence && chunk.isTail,
-                                ),
-                            ) {
-                                key(index) {
-                                    Markdown(
-                                        text = chunkMarkdown,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
+                                CompositionLocalProvider(
+                                    LocalMarkdownStreaming provides MarkdownStreaming(live, unclosedFence && chunk.isTail),
+                                ) {
+                                    MarkdownDocument(
+                                        text = chunk.text,
+                                        parsed = parsed,
+                                        modifier = Modifier.fillMaxWidth()
                                             .testTag(if (chunk.isTail) "agent-text-tail" else "agent-text-block-$index"),
                                     )
                                 }
+                                parsed?.document?.lastChild ?: fallback
                             }
                         }
                     }
@@ -362,6 +375,223 @@ fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
             NotifySummaryFooter(summary = summary)
         }
     }
+}
+
+// ── a document-sized message, paged ─────────────────────────────────────────
+
+/**
+ * Whether a settled agent document still renders inline, as it always has.
+ *
+ * The ceiling is the reader's own biggest page ([ToolPageBudget], 20,000
+ * characters / 400 lines — the budget a whole tool body may fill): under it
+ * nothing changes for the messages a conversation actually carries. Past it
+ * the document pages, because the alternative is the markdown pass's
+ * plain-text stand-in — a source the render cache cannot parse (or has not
+ * parsed yet) answers `Text(text)`, the WHOLE source as one text the main
+ * thread lays out in a single pass — and even the parsed path measures every
+ * block of the message at once inside one row. The hub caps agent content at
+ * 64 Ki units at ingest, so this is about the real documents that cap still
+ * allows, not theory.
+ *
+ * The admission scan stays cheap on purpose: no grapheme walk on the main
+ * thread — [String.length] is already a UTF-16 cap (a grapheme takes at
+ * least one unit, so the page cut's own character budget can only admit
+ * less), and one pass over the separators the page cut counts (CRLF as one
+ * break) says whether the line budget holds, breaking at the first breach.
+ * Only the real page cut pays the grapheme walk.
+ */
+internal fun fitsAgentProseInline(text: String, budget: TextBudget = ToolPageBudget): Boolean {
+    if (text.length > budget.characters) return false
+    var lines = 1
+    var index = 0
+    while (index < text.length) {
+        when (text[index]) {
+            '\r' -> {
+                if (index + 1 < text.length && text[index + 1] == '\n') index++
+                lines++
+            }
+            '\n', '\u0085', '\u2028', '\u2029' -> lines++
+            else -> Unit
+        }
+        if (lines > budget.lines) return false
+        index++
+    }
+    return true
+}
+
+/**
+ * The page starts [readTextPage] cuts [source] into, through the page that
+ * carries [hit] — the pages a search jump walks to open the fold on the part
+ * its word is on. [hit] outside the text (or negative) answers `[0]`; a hit
+ * past the last page walks to the last page. Off the caller's thread: the
+ * walk is as long as the text up to [hit].
+ */
+internal fun agentProsePageStartsThrough(
+    source: String,
+    hit: Int,
+    budget: TextBudget = MessagePageBudget,
+    checkpoint: () -> Unit = {},
+): List<Int> {
+    val starts = mutableListOf(0)
+    if (hit < 0) return starts
+    checkpoint()
+    var end = textPageEnd(source, 0, budget)
+    while (end < source.length && hit >= end) {
+        checkpoint()
+        starts += end
+        val next = textPageEnd(source, end, budget)
+        // A page always advances; the guard only keeps a pathological input
+        // from spinning.
+        if (next <= end) break
+        end = next
+    }
+    return starts
+}
+
+/**
+ * The settled document too long for [fitsAgentProseInline], read a part at a
+ * time. The part on screen is the text as it was written — plain, selectable,
+ * never re-parsed (a part cut at a page boundary is not a document: a fence,
+ * a reference definition or a list the cut passes through stays its raw
+ * source on both sides, see [AgentProsePageText]) — and the original stays
+ * whole under the pager: the labeled part buttons walk it page by page
+ * ([MessagePageBudget], the reader's own page), and [FullTextAction] — a
+ * labeled button, not just the row's icons — copies or exports it. The copy
+ * carries only the folded document's own text ([source] is the display text
+ * the summary footer was already split off of); the message row's own
+ * actions underneath are untouched. Nothing is cut, nothing fakes a height:
+ * a part lays out at its natural height, and the part on screen is one
+ * selectable surface (`agent-text-selectable`), as the unsplit message's is.
+ *
+ * This is [app.hapi.companion.feature.chat.PagedTextContent] — the same
+ * reader the tool pages use — carrying prose instead of code, and owning its
+ * page state so a search jump can open the fold on the part its word starts
+ * on: the located card's outline already says where a hit that cannot paint
+ * is, and this is the continuation — the highlight (and the anchor the
+ * transcript scrolls to, `LocalSearchWordAnchor`) lands on the part the
+ * reader is looking at.
+ *
+ * A row still carrying a wire-truncated copy asks for its full message the
+ * way an expanded reasoning card does (`ensureFullMessage`, R3-12): the
+ * parts re-page over the original as it arrives in place.
+ */
+@Composable
+private fun AgentProsePages(source: String, blockId: String, modifier: Modifier = Modifier) {
+    var starts by rememberSaveable(blockId) { mutableStateOf(listOf(0)) }
+    val start = starts.last().coerceIn(0, source.length)
+    val page = remember(source, start) { readTextPage(source, start) }
+    // Reading the document asks for the rest of a truncated copy, as a card
+    // expanding does; a full row in place re-pages over the original.
+    val interactions = LocalChatInteractions.current
+    LaunchedEffect(blockId) {
+        interactions?.ensureFullMessage?.invoke(blockId)
+    }
+    // A locate jump's word, when the part on screen does not carry it: open
+    // the fold on the part the word starts on, so the highlight paints and
+    // the anchor reports instead of the hit hiding behind parts the reader
+    // would have to walk blind. The whole seed — finding the first hit and
+    // walking the pages to it — runs off the main thread: a word with many
+    // occurrences would allocate a range per hit, and only the first is
+    // needed (`indexOf`, the same case-insensitive first-match rule the
+    // range scan applies to a trimmed needle). A word the visible text does
+    // not contain (it sits in a code run, or in the hidden summary trailer)
+    // paints nothing, as it always has — the located card's own outline
+    // stands for it.
+    val target = LocalSearchMatch.current
+    LaunchedEffect(target, source) {
+        val query = target?.takeIf { it.active }?.query ?: return@LaunchedEffect
+        val requestedStarts = starts
+        val seeded = withContext(Dispatchers.Default) {
+            val hit = firstSearchMatchOffset(source, query)
+            when {
+                hit < 0 -> null
+                hit >= start && hit < page.end -> null // the part on screen carries it
+                else -> agentProsePageStartsThrough(source, hit) { coroutineContext.ensureActive() }
+            }
+        } ?: return@LaunchedEffect
+        // A page button pressed during worker search is newer reading intent.
+        if (starts === requestedStarts && seeded.last() != starts.last()) starts = seeded
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().testTag("agent-text-paged"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FullTextAction(source)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(
+                onClick = { starts = starts.dropLast(1) },
+                enabled = starts.size > 1,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("agent-prose-previous"),
+            ) { Text(stringResource(R.string.chat_previous_part)) }
+            TextButton(
+                onClick = {},
+                enabled = false,
+                modifier = Modifier.weight(1f).testTag("agent-prose-part"),
+            ) { Text(stringResource(R.string.chat_part_number, starts.size)) }
+            TextButton(
+                onClick = { starts = starts + page.end },
+                enabled = page.end < source.length,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("agent-prose-next"),
+            ) { Text(stringResource(R.string.chat_next_part)) }
+        }
+        SelectionContainer(modifier = Modifier.testTag("agent-text-selectable")) {
+            AgentProsePageText(page.text)
+        }
+    }
+}
+
+/**
+ * One part of the folded document: the text as it was written, plain and
+ * selectable — the reader's own paged body renders its pages this way — and
+ * never re-parsed as Markdown, because a part cut at a page boundary is not
+ * a document: a fence, a link reference definition or a list the cut passes
+ * through must stay its raw source on both sides of it rather than render as
+ * something it is not (and drop the characters that made it one). The page
+ * cut itself is grapheme-safe ([readTextPage]), so an emoji family a part
+ * boundary lands near is never torn in half.
+ *
+ * A search jump's word paints on the part that carries it
+ * ([highlightSearchMatches]) and reports where it landed for the transcript's
+ * scroll (`LocalSearchWordAnchor`), exactly as the user prompt's plain text
+ * does. A word that straddles a part boundary is not a whole occurrence on
+ * either side of it, so it paints on neither: the fold opens on the part the
+ * word starts on, and the located card's outline stands for what cannot
+ * paint — as it does for a word inside a code run.
+ */
+@Composable
+private fun AgentProsePageText(text: String) {
+    val target = LocalSearchMatch.current?.takeIf { it.active }
+    val anchor = LocalSearchWordAnchor.current
+    val tokens = MaterialTheme.hapiTokens
+    val style = LocalHapiTypeStyles.current.body
+    val highlighted = remember(text, target?.query, tokens.searchMatchBg, tokens.searchMatchFg) {
+        target?.let {
+            highlightSearchMatches(AnnotatedString(text), it.query, emptyList(), tokens.searchMatchBg, tokens.searchMatchFg)
+        }
+    }
+    val shown = highlighted?.text ?: AnnotatedString(text)
+    if (highlighted == null || anchor == null) {
+        Text(shown, style = style, modifier = Modifier.fillMaxWidth().testTag("agent-text-page"))
+        return
+    }
+    // Measure and placement can arrive in either order; report the word only
+    // once this text has both (the prompt's plain text does the same).
+    var measured by remember(shown) { mutableStateOf<TextLayoutResult?>(null) }
+    var topInRoot by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(measured, topInRoot, highlighted.first, anchor) {
+        val top = topInRoot ?: return@LaunchedEffect
+        val layout = measured ?: return@LaunchedEffect
+        anchor(top + layout.getBoundingBox(highlighted.first.first).top)
+    }
+    Text(
+        shown,
+        style = style,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("agent-text-page")
+            .onGloballyPositioned { topInRoot = it.positionInRoot().y },
+        onTextLayout = { measured = it },
+    )
 }
 
 // ── the seam the split takes out ────────────────────────────────────────────
@@ -381,9 +611,17 @@ fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
  * duplicated rather than shared because the markdown renderer keeps them private
  * to its own walker; [streamingSeamGap] and its golden test are what pin them.
  */
-internal fun streamingSeamGap(previous: String, next: String): Dp {
-    val above = lastBlockOf(previous) ?: return 0.dp
-    val below = firstBlockOf(next) ?: return 0.dp
+// The paragraph sentinel describes the visible plain fallback, never inserted into an AST.
+private val UnparsedProseEdge = Paragraph()
+
+/** Source-based oracle for the golden spacing tests; production uses already prepared trees. */
+internal fun streamingSeamGap(previous: String, next: String): Dp = streamingBlockGap(
+    MarkdownTransforms.parse(previous).lastChild,
+    MarkdownTransforms.parse(next).firstChild,
+)
+
+private fun streamingBlockGap(above: Node?, below: Node?): Dp {
+    if (above == null || below == null) return 0.dp
     val unsplit = when {
         // A title owns the block under it (MarkdownBlockChildren).
         above is Heading -> blockMargin(above, first = false, last = false).second
@@ -419,12 +657,6 @@ private fun blockMargin(node: Node, first: Boolean, last: Boolean): Pair<Dp, Dp>
     // Code blocks and raw HTML carry their own box, with no margin of their own.
     else -> 0.dp to 0.dp
 }
-
-/** The last top-level block of [source] as the markdown pipeline parses it. */
-private fun lastBlockOf(source: String): Node? = MarkdownTransforms.parse(source).lastChild
-
-/** The first top-level block of [source] as the markdown pipeline parses it. */
-private fun firstBlockOf(source: String): Node? = MarkdownTransforms.parse(source).firstChild
 
 @Composable
 internal fun NotifySummaryFooter(summary: NotifySummary, modifier: Modifier = Modifier) {
@@ -564,12 +796,8 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
         bodyScroll.scrollTo(bodyScroll.maxValue)
     }
 
-    val view = LocalView.current
-    val onCardExpand = LocalOnTranscriptCardExpand.current
-    val pendingFull = interactions?.isBlockTextPendingFull?.invoke(block.id) == true
-
     // web: `aui-reasoning-group my-3 rounded-2xl bg-[var(--app-reasoning-bg)]`.
-    Box(
+    Column(
         modifier
             .testTag("reasoning-card")
             .fillMaxWidth()
@@ -577,123 +805,90 @@ fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Mod
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.hapi.reasoningBackground),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // web: `flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[var(--app-hint)]`.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // web: `flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[var(--app-hint)]`.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) {
+                    val next = !expanded
+                    expanded = next
+                    foldedByReader = !next
+                    if (next) followsTail = true
+                }
+                .semantics { stateDescription = stateLabel }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("reasoning-toggle"),
+        ) {
+            // web: a 12px chevron that turns a quarter once the block is open.
+            Icon(
+                imageVector = HapiIcons.ReasoningChevron,
+                contentDescription = null,
+                tint = hint,
+                modifier = Modifier.size(12.dp).rotate(chevronRotation),
+            )
+            Text(
+                text = stringResource(R.string.chat_reasoning),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = hint,
+            )
+            // web: `{isStreaming && <span className="ml-1 …"><ShimmerDot /></span>}`.
+            if (streaming) {
+                StreamingPulseDot(modifier = Modifier.padding(start = 4.dp), tint = hint)
+            }
+        }
+        if (expanded) {
+            // web `aui-reasoning-scroll`: `border-t px-3.5 py-3` — the rule
+            // takes a pixel of the box — and the text is ordinary Markdown, in
+            // the foreground color.
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button) {
-                        performReasoningTickHaptic(view)
-                        val next = !expanded
-                        if (next) onCardExpand?.invoke()
-                        expanded = next
-                        foldedByReader = !next
-                        if (next) followsTail = true
-                    }
-                    .semantics { stateDescription = stateLabel }
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .testTag("reasoning-toggle"),
+                    .heightIn(max = bodyMaxHeight)
+                    .verticalScroll(bodyScroll),
             ) {
-                // web: a 12px chevron that turns a quarter once the block is open.
-                Icon(
-                    imageVector = HapiIcons.ReasoningChevron,
-                    contentDescription = null,
-                    tint = hint,
-                    modifier = Modifier.size(12.dp).rotate(chevronRotation),
-                )
-                Text(
-                    text = stringResource(R.string.chat_reasoning),
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = hint,
-                )
-                // web: `{isStreaming && <span className="ml-1 …"><ShimmerDot /></span>}`.
-                if (streaming) {
-                    StreamingPulseDot(modifier = Modifier.padding(start = 4.dp), tint = hint)
-                }
-            }
-            if (expanded) {
-                // web `aui-reasoning-scroll`: `border-t px-3.5 py-3` — the rule
-                // takes a pixel of the box — and the text is ordinary Markdown, in
-                // the foreground color.
-                Box(
+                Column(
                     modifier = Modifier
+                        .testTag("reasoning-body")
                         .fillMaxWidth()
-                        .heightIn(max = bodyMaxHeight)
-                        .verticalScroll(bodyScroll),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .testTag("reasoning-body")
-                            .fillMaxWidth()
-                            .drawBehind {
-                                drawLine(
-                                    color = divider,
-                                    start = Offset(0f, 0f),
-                                    end = Offset(size.width, 0f),
-                                    strokeWidth = 1.dp.toPx(),
-                                )
-                            }
-                            .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
-                    ) {
-                        val showLoading = pendingFull
-                        if (showLoading) {
-                            val turn = rememberSpinnerTurns(label = "reasoning-loading")
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .testTag("reasoning-loading-full")
-                                    .padding(bottom = if (block.text.isNotBlank()) 8.dp else 0.dp),
-                            ) {
-                                Icon(
-                                    imageVector = HapiIcons.ToolStatusRunning,
-                                    contentDescription = null,
-                                    tint = hint,
-                                    modifier = Modifier.size(13.dp).rotate(turn),
-                                )
-                                Text(
-                                    text = stringResource(R.string.chat_tool_loading_full_text),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = hint,
-                                )
-                            }
+                        .drawBehind {
+                            drawLine(
+                                color = divider,
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, 0f),
+                                strokeWidth = 1.dp.toPx(),
+                            )
                         }
-                        if (block.text.isNotBlank()) {
-                            // The same live-tail rules as prose (P7a): a fence this card
-                            // is still writing waits at its source for its closer, and
-                            // incomplete streaming syntax at the tail is stabilized.
-                            val unclosedFence = remember(block.text, streaming) {
-                                streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
-                            }
-                            val reasoningMarkdown = remember(block.text, streaming) {
-                                stabilizeStreamingMarkdown(block.text, streaming = streaming)
-                            }
+                        .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp),
+                ) {
+                    // The same live-tail rules as prose (P7a): a fence this card
+                    // is still writing waits at its source for its closer.
+                    val unclosedFence = remember(block.text, streaming) {
+                        streaming && MarkdownTransforms.hasUnclosedTrailingFence(block.text)
+                    }
+                    CompositionLocalProvider(
+                        LocalMarkdownStreaming provides MarkdownStreaming(
+                            isStreaming = streaming,
+                            hasUnclosedFence = unclosedFence,
+                        ),
+                    ) {
+                        val typeStyles = LocalHapiTypeStyles.current
+                        val readingTypeStyles = remember(typeStyles) {
+                            typeStyles.copy(body = markdownReadingBodyStyle(typeStyles.body))
+                        }
+                        CompositionLocalProvider(LocalHapiTypeStyles provides readingTypeStyles) {
                             val baseTypes = LocalHapiTypeStyles.current
                             val readingTypes = remember(baseTypes) {
                                 baseTypes.copy(body = markdownReadingBodyStyle(baseTypes.body))
                             }
-                            CompositionLocalProvider(
-                                LocalHapiTypeStyles provides readingTypes,
-                                LocalMarkdownStreaming provides MarkdownStreaming(
-                                    isStreaming = streaming,
-                                    hasUnclosedFence = unclosedFence,
-                                ),
-                            ) {
-                                Markdown(text = reasoningMarkdown, modifier = Modifier.fillMaxWidth())
+                            CompositionLocalProvider(LocalHapiTypeStyles provides readingTypes) {
+                                Markdown(text = block.text, modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }
                 }
             }
-        }
-        if (streaming) {
-            ReasoningAuroraTopBar(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .testTag("reasoning-streaming-ribbon"),
-            )
         }
     }
 }

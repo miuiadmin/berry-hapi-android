@@ -349,7 +349,7 @@ class SessionTasksSpecimenTest {
                             onRetry = {},
                             onEdit = {},
                             onCancel = {},
-                            composerHeight = composerStrip,
+                            composerHeight = { composerStrip },
                             modifier = Modifier.fillMaxSize(),
                             now = { now },
                         )

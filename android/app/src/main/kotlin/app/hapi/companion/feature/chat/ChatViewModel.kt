@@ -15,8 +15,6 @@ import app.hapi.companion.feature.chat.composer.appendSharedText
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
-import app.hapi.companion.feature.chat.blocks.SubagentPeekProjection
-import app.hapi.companion.feature.chat.blocks.planProposalMarkdown
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.RecentSkills
@@ -125,7 +123,6 @@ import app.hapi.protocol.chat.TeamRosterModel
 import app.hapi.protocol.chat.NormalizedAgentContent
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolCallBlock
-import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.ThreadGoal
 import app.hapi.protocol.wire.SessionRestartOutcomes
@@ -135,8 +132,6 @@ import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.aggregateResponseGroups
 import app.hapi.protocol.chat.buildConversationOutline
 import app.hapi.protocol.chat.buildForkPreviewView
-import app.hapi.protocol.chat.buildVisibleChatBlocks
-import app.hapi.protocol.chat.filterConciseChatBlocks
 import app.hapi.protocol.chat.findLatestCompletedBoundaryKey
 import app.hapi.protocol.chat.deriveDshHistoryPoints
 import app.hapi.protocol.chat.resolveAssistantForkAnchors
@@ -144,7 +139,6 @@ import app.hapi.protocol.chat.buildSessionStatusData
 import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.isAsyncRequestUserInput
 import app.hapi.protocol.chat.normalizeDecryptedMessage
-import app.hapi.protocol.chat.reduceChatBlocks
 import app.hapi.protocol.chat.toTeamRosterModel
 import app.hapi.protocol.voice.VoiceContextFormatters
 import app.hapi.protocol.voice.VoiceContextPermissionRequest
@@ -356,30 +350,6 @@ internal sealed interface LocateTarget {
  */
 internal data class SearchMatchTarget(val query: String, val firstOffset: Int = -1) {
     val active: Boolean get() = query.isNotBlank()
-}
-
-/** Case-insensitive occurrences of [query] in [text], in source order — minus any inside [excluded] runs. */
-internal fun searchMatchRanges(text: String, query: String, excluded: List<IntRange> = emptyList()): List<IntRange> {
-    val needle = query.trim()
-    if (needle.isEmpty() || text.isEmpty()) return emptyList()
-    val ranges = mutableListOf<IntRange>()
-    var from = 0
-    while (from <= text.length - needle.length) {
-        val at = text.indexOf(needle, from, ignoreCase = true)
-        if (at < 0) break
-        val range = at until at + needle.length
-        // A run rendered as code (a fence or an inline span) cannot carry the
-        // highlight: its glyphs are drawn by the code renderer, not this text.
-        if (excluded.none { it.first < range.last + 1 && range.first < it.last + 1 }) ranges += range
-        from = at + 1
-    }
-    return ranges
-}
-
-/** Where [query] first matches [text] (`-1` when it does not, or the text is not there). */
-internal fun firstSearchMatchOffset(text: String?, query: String?): Int {
-    if (text == null || query.isNullOrBlank()) return -1
-    return searchMatchRanges(text, query).firstOrNull()?.first ?: -1
 }
 
 /** The words a search jump can highlight in a block; null when the block shows no text of its own. */
@@ -1884,10 +1854,6 @@ class ChatViewModel(
     private var readerFollowsTail = true
     private var transcriptVisible = true
     internal val inspection = ChatInspectionState()
-    private val transcriptProjection = TranscriptProjection()
-
-    /** The subagent cards' own children, put back on the rows the projection reduced (see [SubagentPeekProjection]). */
-    private val subagentPeeks = SubagentPeekProjection()
     val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, false)
 
@@ -2651,23 +2617,19 @@ class ChatViewModel(
         }
     }
 
+    // Read on demand by the row renderer in the thread and inspectors; never part of publication.
+    internal val markdownCache = MarkdownRenderCache()
+
     // Pipeline memo state — touched only inside the single uiState map stage.
-    private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
+    private val windowNormalization = ChatWindowNormalization()
+    private val timelineMemo = ChatTimelineMemo()
     @Volatile
     private var truncatedMessageIdsByBlockKey: Map<String, Set<String>> = emptyMap()
-    private var previousGroups: List<ToolGroupBlock> = emptyList()
-
-    /** The grouping mode [previousGroups] was built under (web `visibleGroupsModeRef`). */
-    private var previousGroupingMode: String = "grouped"
-    internal val markdownCache = MarkdownRenderCache()
-    private var previousMarkdownSources = emptySet<String>()
     // Web `useGoalModeTransitionBanner`: the goal seen by the look before, whether there was a look, and the goal
     // events the last look found in the window.
     private var previousGoal: ThreadGoal? = null
     private var goalSeen = false
     private val knownGoalEvents = HashSet<String>()
-
-    private class NormalizeCacheEntry(val source: WindowMessage, val normalized: NormalizedMessage?)
 
     private data class PipelineInputs(
         val window: MessageWindowState,
@@ -2839,8 +2801,14 @@ class ChatViewModel(
     private val mutableShowSessionSummaryInChat = MutableStateFlow(false)
     val showSessionSummaryInChat: StateFlow<Boolean> = mutableShowSessionSummaryInChat.asStateFlow()
 
-    private val openTraceTracker = SessionOpenTraceTracker(nowMs = now)
+    private val openTraceOrigin = kotlin.time.TimeSource.Monotonic.markNow()
+    private fun openTraceNow() = openTraceOrigin.elapsedNow().inWholeMilliseconds
+    private val openTraceTracker = SessionOpenTraceTracker(nowMs = ::openTraceNow)
     val openTrace: StateFlow<SessionOpenTrace?> = openTraceTracker.trace
+
+    internal fun noteFirstContentDraw() {
+        if (started) openTraceTracker.markFirstContentDraw()
+    }
 
     /**
      * The line a stop leaves over the composer (P6s, web `AbortRestoreConsumer`
@@ -4169,11 +4137,13 @@ class ChatViewModel(
     @MainThread
     fun start() {
         if (started) return
+        val openStartedAt = openTraceNow()
         val preservingHistory = everStarted && (!readerFollowsTail || windowStore.value?.state?.value?.requiresLatestReset == true)
         val routeTarget = (locateTarget.value as? LocateTarget.Pending)?.target
         val skipInitialTailSync = !everStarted && routeTarget?.messageId != null
         deferredInitialTailSync = deferredInitialTailSync || skipInitialTailSync
         started = true
+        openTraceTracker.beginOpen(sessionId, fromCache = false, initialRows = 0, startedAtMs = openStartedAt)
         everStarted = true
         frontReleased = false
         // Asked for again below; a word left from an earlier open does not decide this one.
@@ -4199,11 +4169,7 @@ class ChatViewModel(
                 }
             }
             val initialSnapshot = store.state.value
-            openTraceTracker.beginOpen(
-                sessionId = sessionId,
-                fromCache = initialSnapshot.messages.isNotEmpty(),
-                initialRows = initialSnapshot.messages.size,
-            )
+            openTraceTracker.markWindowOpened(initialSnapshot.messages.size)
             windowStore.value = store
             // Sends stopped on the wire are settled by what turns up in this window; the copies kept
             // for their edits come back, as the failed rows they became.
@@ -4280,7 +4246,7 @@ class ChatViewModel(
             val tailSyncJob = launch(workerContext) {
                 // reconcileQueuedState would eagerly sync the tail as well.
                 if (preservingHistory || skipInitialTailSync) return@launch
-                val syncStart = now()
+                val syncStart = openTraceNow()
                 val hadMessages = initialSnapshot.messages.isNotEmpty()
                 val syncResult = runCatching { store.syncTail() }
                 openTraceTracker.recordLeg(
@@ -4312,7 +4278,7 @@ class ChatViewModel(
                 }
             }
             val detailJob = launch(workerContext) {
-                val detailStart = now()
+                val detailStart = openTraceNow()
                 val detailResult = runCatching { loadDetail() }
                 openTraceTracker.recordLeg(
                     kind = OpenTraceLegKind.DETAIL,
@@ -10186,65 +10152,9 @@ class ChatViewModel(
     private fun buildUiState(inputs: PipelineInputs): ChatUiState {
         val window = inputs.window
 
-        // Queued-not-yet-invoked rows belong to the composer bar, not the
-        // thread — shared predicate with the window store, like the web.
-        val visibleMessages = window.messages.filter { !it.isQueuedForInvocation }
-
-        val normalized = ArrayList<NormalizedMessage>(visibleMessages.size)
-        val seen = HashSet<String>(visibleMessages.size * 2)
-        val truncatedIndex = HashMap<String, MutableSet<String>>()
-        fun indexTruncated(message: WindowMessage, item: NormalizedMessage?) {
-            if (message.wire.truncatedContent == null) return
-            truncatedIndex.getOrPut(message.id) { LinkedHashSet() }.add(message.id)
-            val agent = item as? NormalizedMessage.Agent ?: return
-            agent.content.forEachIndexed { idx, part ->
-                val indexedKey = "${message.id}:$idx"
-                truncatedIndex.getOrPut(indexedKey) { LinkedHashSet() }.add(message.id)
-                when (part) {
-                    is NormalizedAgentContent.ToolUse ->
-                        truncatedIndex.getOrPut(part.id) { LinkedHashSet() }.add(message.id)
-                    is NormalizedAgentContent.ToolResult ->
-                        truncatedIndex.getOrPut(part.toolUseId) { LinkedHashSet() }.add(message.id)
-                    is NormalizedAgentContent.Reasoning ->
-                        part.streamId?.takeIf { it.isNotBlank() }?.let { sid ->
-                            truncatedIndex.getOrPut(sid) { LinkedHashSet() }.add(message.id)
-                        }
-                    is NormalizedAgentContent.Text ->
-                        part.streamId?.takeIf { it.isNotBlank() }?.let { sid ->
-                            truncatedIndex.getOrPut(sid) { LinkedHashSet() }.add(message.id)
-                        }
-                    else -> Unit
-                }
-            }
-        }
-        for (message in visibleMessages) {
-            if (!seen.add(message.id)) continue
-            val cached = normalizeCache[message.id]
-            if (cached != null && cached.source === message) {
-                indexTruncated(message, cached.normalized)
-                cached.normalized?.let(normalized::add)
-                continue
-            }
-            // Re-attach the window row's client-side status after normalizing
-            // the bare wire (web parity: `normalize.ts` copies `message.status`
-            // and the live-only `steered` marker onto the normalized user row).
-            // Without this, failed sends never render as failed and tap-to-retry
-            // can't trigger. Memo-safe: status and steered changes always
-            // allocate a new row instance (B-M2c contract).
-            val bare = normalizeDecryptedMessage(message.wire)
-            val rowStatus = message.status
-            val rowSteered = message.steered
-            val next = if (bare is NormalizedMessage.User && (rowStatus != null || rowSteered)) {
-                bare.copy(status = rowStatus?.wire, steered = rowSteered)
-            } else {
-                bare
-            }
-            normalizeCache[message.id] = NormalizeCacheEntry(message, next)
-            indexTruncated(message, next)
-            next?.let(normalized::add)
-        }
-        normalizeCache.keys.retainAll(seen)
-        truncatedMessageIdsByBlockKey = truncatedIndex
+        val normalization = windowNormalization.normalize(window.messages)
+        val normalized = normalization.messages
+        truncatedMessageIdsByBlockKey = normalization.truncatedMessageIdsByBlockKey
 
         // P6s: the launcher's `abort-restore` event never reaches the thread
         // (the reducer drops it, as the web's timeline does) — it is read here,
@@ -10252,7 +10162,7 @@ class ChatViewModel(
         reconcileAbortRestore(normalized)
 
         val agentState = inputs.detail?.agentState
-        val reduced = reduceChatBlocks(normalized, agentState)
+        val reduced = timelineMemo.reduce(normalization, agentState, window.epoch)
         // Web `useGoalModeTransitionBanner` (GoalModeBanner.tsx): a banner when the session's goal changes under
         // the open conversation. Only while following the live tail: the history window may hold no goal event
         // at all, and coming back to the tail is not the goal being set. Only when a goal event new to this
@@ -10289,29 +10199,13 @@ class ChatViewModel(
         // renders; user blocks survive projection untouched, so every
         // entry's target block keeps its row and position in the list.
         val outlineItems = buildConversationOutline(reduced.blocks)
-        // `grouped` is the web's default tool-card display: every tool that
-        // may be grouped is, Codex's exploration commands included.
-        // Web `filterConciseChatBlocks`: the concise view filters the thread
-        // before grouping; the status and the outline above keep the whole thread.
-        val concise = inputs.conciseView && inputs.locateTarget.messageAnchorId == null
-        val thread = if (concise) filterConciseChatBlocks(reduced.blocks) else reduced.blocks
-        val visibleBlocks = buildVisibleChatBlocks(
-            filterEmptyReasoning(thread),
-            ToolGroupingOptions(
-                hasMoreMessages = window.hasMore,
-                previousGroups = previousGroups,
-                previousGroupingMode = previousGroupingMode,
-                // Web `getToolCardDisplayPresentation`: `grouped` keeps every
-                // eligible tool in ordinary groups; `compact`/`detailed`
-                // switch to `classified` — only the Codex exploration commands
-                // stay grouped, the rest render standalone (the card's own
-                // compact/detailed rendering is the view's half). The
-                // exploration-collapse switch has no say in `grouped` (web
-                // disables it there), and `null` would collapse the groups by
-                // default — the switch's word is passed as it is.
-                groupingMode = toolGroupingModeOf(inputs.toolCardDisplayMode),
-                codexExplorationCollapsed = inputs.codexExplorationCollapsed,
-            ),
+        // Locate temporarily reveals concise-hidden blocks. Keep the full tree for status and outline.
+        val visibleBlocks = timelineMemo.group(
+            reduced = reduced,
+            concise = inputs.conciseView && inputs.locateTarget.messageAnchorId == null,
+            groupingMode = toolGroupingModeOf(inputs.toolCardDisplayMode),
+            hasMore = window.hasMore,
+            explorationCollapsed = inputs.codexExplorationCollapsed,
         )
         val resolving = inputs.locateTarget as? LocateTarget.Resolving
         val destination = resolving?.destination
@@ -10329,20 +10223,8 @@ class ChatViewModel(
                 search,
             )
         }
-        previousGroups = visibleBlocks.filterIsInstance<ToolGroupBlock>()
-        previousGroupingMode = toolGroupingModeOf(inputs.toolCardDisplayMode)
+        // Publish inspection/epoch and locate facts even when the timeline itself is unchanged.
         inspection.update(visibleBlocks, window.epoch)
-        val sources = visibleBlocks.mapNotNull { block ->
-            when (block) {
-                is AgentTextBlock -> block.text
-                is AgentReasoningBlock -> block.text
-                is ToolCallBlock -> planProposalMarkdown(block.tool)
-                else -> null
-            }
-        }.toSet()
-        // buildUiState runs on pipelineDispatcher, before these rows reach UI.
-        markdownCache.prepare(sources - previousMarkdownSources)
-        previousMarkdownSources = sources
 
         prunePermissionOverrides(agentState, inputs.permissionOverrides)
 
@@ -10381,8 +10263,8 @@ class ChatViewModel(
             header = buildHeader(inputs),
             flavor = flavor,
             basePath = inputs.detail?.metadata?.path ?: inputs.summary?.metadata?.path,
-            blocks = subagentPeeks.project(
-                transcriptProjection.project(visibleBlocks, detailedTerminal = inputs.toolCardDisplayMode == ToolCardDisplayMode.DETAILED),
+            blocks = timelineMemo.transcript(
+                visibleBlocks, detailedTerminal = inputs.toolCardDisplayMode == ToolCardDisplayMode.DETAILED,
             ),
             messageAggregates = aggregateResponseGroups(visibleBlocks),
             processSteps = visibleBlocks.filterIsInstance<ToolCallBlock>().filter(::opensToolProcess)
@@ -10412,9 +10294,9 @@ class ChatViewModel(
             historyVersion = window.historyVersion,
             messagesVersion = window.messagesVersion,
             requiresLatestReset = window.requiresLatestReset,
-            inactiveCanResume = buildInactiveCanResume(inputs, visibleMessages.size),
+            inactiveCanResume = buildInactiveCanResume(inputs, normalization.visibleMessageCount),
             inactiveArchived = inputs.detail?.metadata?.lifecycleState == "archived",
-            canEndProcess = buildCanEndProcess(inputs, visibleMessages.size),
+            canEndProcess = buildCanEndProcess(inputs, normalization.visibleMessageCount),
             historyGate = buildHistoryGate(inputs, visibleBlocks),
             sessionStatus = sessionStatus,
             teamRoster = teamRoster,
